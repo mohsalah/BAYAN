@@ -262,11 +262,25 @@ def test_template_accepts_ezproxy_and_openathens_styles():
     "https://ezproxy.uni.example/login?url=",
     "ezproxy.uni.example/login?url={url}",
     "ezproxy.uni.example/login",
+    "https://ezproxy.uni.example/login?",
+    "https://ezproxy.uni.example/login#",
+    "//ezproxy.uni.example/login",
 ])
 def test_template_completes_a_pasted_ezproxy_login_link(client, pasted):
     assert validate_template(pasted) == TEMPLATE
     r = client.put("/api/membership/proxy", json={"template": pasted})
     assert r.status_code == 200 and r.json()["proxy"]["template"] == TEMPLATE
+
+
+def test_template_completes_other_login_forms():
+    assert (validate_template("https://EZPROXY.uni.example/Login")
+            == "https://EZPROXY.uni.example/Login?url={url}")
+    assert (validate_template("https://ezproxy.uni.example/login?auth=sso")
+            == "https://ezproxy.uni.example/login?auth=sso&url={url}")
+    with pytest.raises(InvalidInput, match="email"):
+        validate_template("mailto:me@uni.example")
+    with pytest.raises(InvalidInput, match="longer"):
+        validate_template("ezproxy.uni.example/" + "a" * 470 + "/login")
 
 
 def test_template_completes_qurl_form():
