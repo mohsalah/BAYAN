@@ -53,7 +53,7 @@ def test_register_login_logout_cycle(setup):
     client, _, _ = setup
     assert client.get("/api/me").status_code == 401
     assert register(client).status_code == 201
-    assert client.get("/api/me").json() == {"email": EMAIL}
+    assert client.get("/api/me").json() == {"email": EMAIL, "two_factor": False}
     client.post("/api/auth/logout")
     assert client.get("/api/me").status_code == 401
     login = client.post("/api/auth/login", json={"email": EMAIL, "password": PASSWORD})

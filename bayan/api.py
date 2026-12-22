@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, ValidationError, field_validator
 from pypdf import PdfReader
 
-from . import __version__
+from . import __version__, twofactor
 from . import collection as coll
 from . import refresh as rf
 from .analysis import MAX_GAP_TEXT, build_packet, gap_prompt, proposal_prompt
@@ -214,6 +214,43 @@ log = logging.getLogger("bayan.api")
 class Credentials(BaseModel):
     email: str
     password: str
+
+
+class TwoFactorLogin(BaseModel):
+    challenge: str = Field(min_length=1, max_length=200)
+    code: str = Field(min_length=1, max_length=40)
+
+
+class CodeBody(BaseModel):
+    code: str = Field(min_length=1, max_length=40)
+
+
+class DisableTwoFactor(BaseModel):
+    password: str
+    code: str = Field(min_length=1, max_length=40)
+
+
+class PasswordBody(BaseModel):
+    password: str
+
+
+class ForgotPassword(BaseModel):
+    email: str = Field(max_length=320)
+    code: str = Field(min_length=1, max_length=40)
+    new_password: str
+
+
+class ChangePassword(BaseModel):
+    current_password: str
+    new_password: str
+
+
+# "Forgot password?" tries allowed per email and per client address in one window.
+FORGOT_LIMIT = 5
+FORGOT_WINDOW_SECONDS = 15 * 60
+CODE_CHECK_LIMIT = 10  # code checks per account per window
+LOOPBACK_CLIENTS = frozenset({"127.0.0.1", "::1", "unknown"})
+FORGOT_FAILED = "Email or code is not right"
 
 
 class PaperRef(BaseModel):
@@ -654,8 +691,128 @@ def create_app(
         # Same message for unknown email and wrong password.
         if row is None or not verify_password(body.password, row["password_hash"]):
             raise HTTPException(401, "Wrong email or password")
+        if twofactor.is_enabled(conn, row["id"]):
+            # Password was right; the session starts only after the second step.
+            return {"needs_2fa": True, "challenge": twofactor.new_challenge(conn, row["id"])}
         start_session(response, conn, row["id"])
         return {"email": row["email"]}
+
+    def second_factor_ok(conn: sqlite3.Connection, user_id: int, code: str) -> bool:
+        # Per-account cap on wrong codes, whatever route they come from.
+        key = f"2fa-user:{user_id}"
+        if twofactor.limit_reached(conn, key, CODE_CHECK_LIMIT, FORGOT_WINDOW_SECONDS):
+            raise HTTPException(429, "Too many tries. Wait 15 minutes and try again.")
+        try:
+            ok = twofactor.check_second_factor(conn, settings.app_secret_key, user_id, code)
+        except SecretNotConfigured as exc:
+            raise HTTPException(503, str(exc)) from exc
+        if not ok:
+            twofactor.record_attempt(conn, key)
+        return ok
+
+    def set_password(conn: sqlite3.Connection, user_id: int, new_password: str) -> None:
+        """Store a new password and end every session of that user."""
+        try:
+            check_password_policy(new_password)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        conn.execute("UPDATE users SET password_hash = ? WHERE id = ?",
+                     (hash_password(new_password), user_id))
+        conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM twofa_challenges WHERE user_id = ?", (user_id,))
+        conn.commit()
+
+    @app.post("/api/auth/login/2fa")
+    def login_second_step(body: TwoFactorLogin, response: Response, conn: Conn) -> dict:
+        user_id = twofactor.challenge_user(conn, body.challenge)
+        if user_id is None:
+            raise HTTPException(401, "Sign-in step expired. Sign in again.")
+        if not second_factor_ok(conn, user_id, body.code):
+            raise HTTPException(401, "That code is not right")
+        twofactor.end_challenge(conn, body.challenge)
+        start_session(response, conn, user_id)
+        row = conn.execute("SELECT email FROM users WHERE id = ?", (user_id,)).fetchone()
+        return {"email": row["email"]}
+
+    @app.get("/api/auth/2fa")
+    def two_factor_status(user: User, conn: Conn) -> dict:
+        return twofactor.status(conn, user["id"])
+
+    @app.post("/api/auth/2fa/setup")
+    def two_factor_setup(body: PasswordBody, user: User, conn: Conn) -> dict:
+        row = conn.execute("SELECT password_hash FROM users WHERE id = ?",
+                           (user["id"],)).fetchone()
+        if not verify_password(body.password, row["password_hash"]):
+            raise HTTPException(400, "Password is not right")
+        try:
+            return twofactor.begin_setup(conn, settings.app_secret_key, user["id"], user["email"])
+        except SecretNotConfigured as exc:
+            raise HTTPException(503, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @app.post("/api/auth/2fa/confirm")
+    def two_factor_confirm(body: CodeBody, user: User, conn: Conn) -> dict:
+        try:
+            codes = twofactor.confirm_setup(conn, settings.app_secret_key, user["id"], body.code)
+        except SecretNotConfigured as exc:
+            raise HTTPException(503, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return {"enabled": True, "backup_codes": codes}
+
+    @app.post("/api/auth/2fa/backup-codes")
+    def two_factor_new_backup_codes(body: CodeBody, user: User, conn: Conn) -> dict:
+        if not second_factor_ok(conn, user["id"], body.code):
+            raise HTTPException(400, "That code is not right")
+        return {"backup_codes": twofactor.new_backup_codes(conn, user["id"])}
+
+    @app.post("/api/auth/2fa/disable")
+    def two_factor_disable(body: DisableTwoFactor, user: User, conn: Conn) -> dict:
+        row = conn.execute("SELECT password_hash FROM users WHERE id = ?",
+                           (user["id"],)).fetchone()
+        if not verify_password(body.password, row["password_hash"]):
+            raise HTTPException(400, "Password or code is not right")
+        if not second_factor_ok(conn, user["id"], body.code):
+            raise HTTPException(400, "Password or code is not right")
+        twofactor.disable(conn, user["id"])
+        return {"enabled": False}
+
+    @app.post("/api/auth/forgot")
+    def forgot_password(body: ForgotPassword, request: Request, conn: Conn) -> dict:
+        email = body.email.strip().lower()
+        client = request.client.host if request.client else "unknown"
+        # The email counter is always bumped; the per-address one is skipped for loopback clients.
+        by_email = twofactor.too_many(conn, f"forgot:email:{email}", FORGOT_LIMIT,
+                                      FORGOT_WINDOW_SECONDS)
+        # Behind a local reverse proxy every client looks like loopback; do not
+        # let one shared counter lock everybody out.
+        by_client = client not in LOOPBACK_CLIENTS and twofactor.too_many(
+            conn, f"forgot:ip:{client}", FORGOT_LIMIT * 4, FORGOT_WINDOW_SECONDS)
+        if by_email or by_client:
+            raise HTTPException(429, "Too many tries. Wait 15 minutes and try again.")
+        # Check the new password first, so a weak one does not use up a backup code.
+        try:
+            check_password_policy(body.new_password)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        row = conn.execute("SELECT id FROM users WHERE email = ?", (email,)).fetchone()
+        # Same answer for an unknown email, an account without 2FA and a wrong code.
+        if row is None or not second_factor_ok(conn, row["id"], body.code):
+            raise HTTPException(400, FORGOT_FAILED)
+        set_password(conn, row["id"], body.new_password)
+        return {"ok": True}
+
+    @app.post("/api/auth/change-password")
+    def change_password(body: ChangePassword, user: User, response: Response,
+                        conn: Conn) -> dict:
+        row = conn.execute("SELECT password_hash FROM users WHERE id = ?",
+                           (user["id"],)).fetchone()
+        if not verify_password(body.current_password, row["password_hash"]):
+            raise HTTPException(400, "Current password is not right")
+        set_password(conn, user["id"], body.new_password)
+        start_session(response, conn, user["id"])
+        return {"ok": True}
 
     @app.post("/api/auth/logout")
     def logout(request: Request, response: Response, conn: Conn) -> dict:
@@ -666,8 +823,8 @@ def create_app(
         return {"ok": True}
 
     @app.get("/api/me")
-    def me(user: User) -> dict:
-        return {"email": user["email"]}
+    def me(user: User, conn: Conn) -> dict:
+        return {"email": user["email"], "two_factor": twofactor.is_enabled(conn, user["id"])}
 
     @app.post("/api/search")
     def search(body: SearchRequest, user: User, conn: Conn) -> dict:
