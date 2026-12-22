@@ -52,6 +52,7 @@ from .connectors import (
     InisConnector,
     OpenAlexConnector,
     OstiConnector,
+    ScienceDirectConnector,
     ScopusConnector,
     SemanticScholarConnector,
 )
@@ -478,6 +479,8 @@ def default_connector_factory(settings: Settings) -> ConnectorFactory:
                                  contact_email=settings.contact_email)
         if library_id == "scopus":
             return scopus_connector(settings, user_id)
+        if library_id == "elsevier":
+            return sciencedirect_connector(settings, user_id)
         raise KeyError(library_id)
 
     return make
@@ -493,6 +496,22 @@ def scopus_connector(settings: Settings, user_id: int | None) -> ScopusConnector
     if not keys["scopus"]:
         raise ConnectorError("Add your Scopus API key under Membership access first")
     return ScopusConnector(keys["scopus"], keys["scopus_insttoken"])
+
+
+def sciencedirect_connector(settings: Settings, user_id: int | None) -> ScienceDirectConnector:
+    """ScienceDirect with the user's own Elsevier key; the saved Scopus key and token are used
+    when no Elsevier ones are saved, since one Elsevier developer key covers both APIs."""
+    if user_id is None:
+        raise ConnectorError("ScienceDirect is searched only with a signed-in user's own key")
+    keys = get_user_keys(user_id, ["elsevier", "elsevier_insttoken", "scopus",
+                                   "scopus_insttoken"], settings)
+    api_key = keys["elsevier"] or keys["scopus"]
+    if not api_key:
+        raise ConnectorError("Add your Elsevier (or Scopus) API key under Membership access "
+                             "first")
+    # The token belongs with the key it was issued for, so it falls back only with the key.
+    token = keys["elsevier_insttoken"] if keys["elsevier"] else keys["scopus_insttoken"]
+    return ScienceDirectConnector(api_key, token)
 
 
 def reader_key_ok(key: str | None) -> bool:
@@ -1745,8 +1764,10 @@ def create_app(
                        "example": build_link(proxy["template"], doi=EXAMPLE_DOI)}
                       if proxy else None),
             "note": "An email address alone gives no access. Saved keys are stored encrypted. "
-                    "Only Scopus uses a saved key so far (your key, plus the institutional "
-                    "token when you save one); the other keys are kept for later connectors.",
+                    "Only Scopus and Elsevier / ScienceDirect use a saved key so far (your key, "
+                    "plus the institutional token when you save one; ScienceDirect falls back "
+                    "to your Scopus key and token); the other keys are kept for later "
+                    "connectors.",
         }
 
     @app.get("/api/membership")

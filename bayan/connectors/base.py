@@ -74,7 +74,25 @@ def get_with_retry(
     time_limit: float | None = None,
     clock: Callable[[], float] = time.monotonic,
 ) -> httpx.Response:
-    """GET, retrying 429/5xx and transport errors; honours a numeric Retry-After.
+    """GET with the retries of `request_with_retry`."""
+    return request_with_retry(client, "GET", url, label, sleep, max_attempts, headers=headers,
+                              params=params, time_limit=time_limit, clock=clock)
+
+
+def request_with_retry(
+    client: httpx.Client,
+    method: str,
+    url: str,
+    label: str,
+    sleep: Callable[[float], None] = time.sleep,
+    max_attempts: int = 5,
+    headers: dict | None = None,
+    params: dict | None = None,
+    json: dict | None = None,
+    time_limit: float | None = None,
+    clock: Callable[[], float] = time.monotonic,
+) -> httpx.Response:
+    """Send one request, retrying 429/5xx and transport errors; honours a numeric Retry-After.
 
     `time_limit` bounds the whole call, tries and waits included: each request gets only the
     time left as its timeout, and no wait or new try starts once it is used up.
@@ -90,7 +108,13 @@ def get_with_retry(
             break
         try:
             kw = {"timeout": left} if left is not None else {}
-            response = client.get(url, params=params, headers=headers, **kw)
+            if method.upper() == "GET" and json is None:
+                # Plain .get keeps wrappers such as OSTI's rate-limit pacer in the path.
+                response = client.get(url, params=params, headers=headers, **kw)
+            else:
+                if json is not None:
+                    kw["json"] = json
+                response = client.request(method, url, params=params, headers=headers, **kw)
         except httpx.TransportError as exc:
             error = type(exc).__name__
         else:

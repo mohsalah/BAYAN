@@ -14,6 +14,7 @@ from .connectors import (
     InisConnector,
     OpenAlexConnector,
     OstiConnector,
+    ScienceDirectConnector,
     ScopusConnector,
     SemanticScholarConnector,
 )
@@ -27,7 +28,7 @@ CAPABILITIES: dict[str, frozenset[str]] = {
     cls.name: cls.supported_categories
     for cls in (OpenAlexConnector, CrossrefConnector, ArxivConnector, EuropePMCConnector,
                 OstiConnector, InisConnector, DoajConnector, SemanticScholarConnector,
-                CoreConnector, ScopusConnector)
+                CoreConnector, ScopusConnector, ScienceDirectConnector)
 }
 _LABELS = {c["id"]: c["label"] for c in CATEGORY_INFO}
 _LIBRARY_NAMES = {lib["id"]: lib["name"] for lib in LIBRARIES}
