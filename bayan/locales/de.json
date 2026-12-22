@@ -219,7 +219,7 @@
   "manual.url": "PDF-Link (http oder https)",
   "member.help": "Eine E-Mail-Adresse allein gewährt keinen Zugang zu kostenpflichtigen Inhalten. Hier können Sie Ihre eigenen API-Schlüssel von Verlagen (auf dem Server verschlüsselt, nie wieder angezeigt) und einen institutionellen Proxy-Link speichern. Bisher verwendet nur Scopus einen gespeicherten Schlüssel: Ihren Scopus-API-Schlüssel, dazu das optionale institutionelle Token Ihrer Bibliothek. Die anderen Schlüssel werden für spätere Konnektoren aufbewahrt und ändern heute keine Suche und keinen Download. BAYAN meldet sich nie für Sie an, ruft nie etwas über Ihren Proxy ab und speichert nie ein Bibliothekspasswort.",
   "member.proxy.h": "Institutioneller Proxy-Link",
-  "member.proxy.label": "Linkvorlage (https, mit {url} oder {doi})",
+  "member.proxy.label": "Proxy-Link Ihrer Bibliothek (z. B. https://ezproxy.myuni.edu/login; BAYAN ergänzt ?url={url})",
   "member.remove": "Entfernen",
   "member.save": "Speichern",
   "member.title": "Mitgliedszugang",
