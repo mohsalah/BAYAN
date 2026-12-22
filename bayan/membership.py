@@ -159,6 +159,9 @@ def validate_template(raw: object) -> str:
         raise InvalidInput(f"The template is longer than {MAX_TEMPLATE_LENGTH} characters.")
     if _BAD_CHARS.search(template):
         raise InvalidInput("The template must not contain spaces or control characters.")
+    template = _complete_template(template)
+    if len(template) > MAX_TEMPLATE_LENGTH:
+        raise InvalidInput(f"The template is longer than {MAX_TEMPLATE_LENGTH} characters.")
     if not any(p in template for p in PLACEHOLDERS):
         raise InvalidInput("The template must contain {url} (or {doi}) where the paper goes.")
     try:
@@ -183,6 +186,34 @@ def validate_template(raw: object) -> str:
     if "{" in rest or "}" in rest:
         raise InvalidInput("Only {url} and {doi} are allowed as placeholders.")
     return template
+
+
+_EMAIL = re.compile(r"^[^@/:]+@[^@/:]+\.[^@/:]+$")
+
+
+def _complete_template(template: str) -> str:
+    """Finish the usual forms people paste from their library page: an EZproxy login link
+    without the placeholder (".../login", ".../Login?auth=sso", ".../login?url=") and a link
+    without https://."""
+    if _EMAIL.match(template) or template.lower().startswith("mailto:"):
+        raise InvalidInput("That is an email address. An email gives no access to papers; paste "
+                           "your library's proxy link instead (for example "
+                           "https://ezproxy.myuni.edu/login).")
+    if template.startswith("//"):
+        template = "https:" + template
+    elif "://" not in template:
+        template = "https://" + template
+    if any(p in template for p in PLACEHOLDERS):
+        return template
+    if re.search(r"[?&]q?url=$", template, re.IGNORECASE):
+        return template + "{url}"
+    base = template.rstrip("?&#")
+    parts = urlsplit(base)
+    if parts.fragment or not parts.path.rstrip("/").lower().endswith("/login"):
+        return template
+    if parts.query:
+        return base + "&url={url}"
+    return base.rstrip("/") + "?url={url}"
 
 
 def _public_host(host: str) -> bool:

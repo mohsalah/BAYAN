@@ -233,7 +233,8 @@ def test_keys_are_isolated_per_user(client):
     ("https://169.254.169.254/latest?url={url}", "public"),
     ("https://printer.local/login?url={url}", "public"),
     ("https://intranet/login?url={url}", "public"),
-    ("https://ezproxy.uni.example/login", "{url}"),
+    ("https://ezproxy.uni.example/start", "{url}"),
+    ("me@uni.example", "email address"),
     ("https://ezproxy.uni.example/login?url={other}{url}", "placeholders"),
     ("https://{url}/login", "host"),
     ("https://ezproxy.uni.example/login?url={url} x", "spaces"),
@@ -254,6 +255,38 @@ def test_template_accepts_ezproxy_and_openathens_styles():
     athens = "https://go.openathens.net/redirector/uni.example?url={url}"
     assert validate_template(athens) == athens
     assert validate_template("https://proxy.uni.example/login?url=https://doi.org/{doi}")
+
+
+@pytest.mark.parametrize("pasted", [
+    "https://ezproxy.uni.example/login",
+    "https://ezproxy.uni.example/login/",
+    "https://ezproxy.uni.example/login?url=",
+    "ezproxy.uni.example/login?url={url}",
+    "ezproxy.uni.example/login",
+    "https://ezproxy.uni.example/login?",
+    "https://ezproxy.uni.example/login#",
+    "//ezproxy.uni.example/login",
+])
+def test_template_completes_a_pasted_ezproxy_login_link(client, pasted):
+    assert validate_template(pasted) == TEMPLATE
+    r = client.put("/api/membership/proxy", json={"template": pasted})
+    assert r.status_code == 200 and r.json()["proxy"]["template"] == TEMPLATE
+
+
+def test_template_completes_other_login_forms():
+    assert (validate_template("https://EZPROXY.uni.example/Login")
+            == "https://EZPROXY.uni.example/Login?url={url}")
+    assert (validate_template("https://ezproxy.uni.example/login?auth=sso")
+            == "https://ezproxy.uni.example/login?auth=sso&url={url}")
+    with pytest.raises(InvalidInput, match="email"):
+        validate_template("mailto:me@uni.example")
+    with pytest.raises(InvalidInput, match="longer"):
+        validate_template("ezproxy.uni.example/" + "a" * 470 + "/login")
+
+
+def test_template_completes_qurl_form():
+    assert (validate_template("https://proxy.uni.example/login?qurl=")
+            == "https://proxy.uni.example/login?qurl={url}")
 
 
 def test_proxy_link_from_doi_and_url(client):
