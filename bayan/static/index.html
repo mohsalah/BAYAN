@@ -205,6 +205,22 @@ textarea.prompt{min-height:230px;font-family:ui-monospace,Menlo,Consolas,monospa
       <button type="button" class="ghost" id="register" data-i18n="auth.register">Create account</button>
     </form>
     <p class="err" id="authErr" role="alert"></p>
+    <form id="codeForm" class="hidden">
+      <p class="note" data-i18n="auth.code.help">Open your authenticator app and type the 6-digit code for BAYAN. If you lost your phone, type one of your backup codes.</p>
+      <label for="loginCode"><span data-i18n="auth.code">Authenticator code or backup code</span><input id="loginCode" type="text" dir="ltr" inputmode="numeric" autocomplete="one-time-code" maxlength="20" required></label>
+      <button type="submit" id="codeSubmit" data-i18n="auth.code.submit">Verify</button>
+      <button type="button" class="ghost" id="codeCancel" data-i18n="auth.cancel">Cancel</button>
+    </form>
+    <p><a href="#" id="forgotLink" data-i18n="auth.forgot">Forgot password?</a></p>
+    <form id="forgotForm" class="hidden">
+      <p class="note" data-i18n="auth.forgot.help">Type your email, a code from your authenticator app (or a backup code), and a new password. This works only if two-step sign-in is on for your account.</p>
+      <label for="fgEmail"><span data-i18n="auth.email">Email</span><input id="fgEmail" type="email" dir="ltr" autocomplete="username" required></label>
+      <label for="fgCode"><span data-i18n="auth.code">Authenticator code or backup code</span><input id="fgCode" type="text" dir="ltr" inputmode="numeric" autocomplete="one-time-code" maxlength="20" required></label>
+      <label for="fgPassword"><span data-i18n="auth.newpw">New password (10+ characters)</span><input id="fgPassword" type="password" dir="ltr" autocomplete="new-password" minlength="10" required></label>
+      <button type="submit" id="fgSubmit" data-i18n="auth.forgot.submit">Set new password</button>
+      <button type="button" class="ghost" id="fgCancel" data-i18n="auth.cancel">Cancel</button>
+    </form>
+    <p class="note" id="fgMsg" role="status"></p>
   </section>
 
   <section class="card hidden" id="searchCard">
@@ -413,6 +429,49 @@ textarea.prompt{min-height:230px;font-family:ui-monospace,Menlo,Consolas,monospa
     <p class="err" id="memberErr" role="alert"></p>
     <h3 style="margin:14px 0 4px;font-size:1rem" data-i18n="member.uploads.h">My uploaded PDFs</h3>
     <div id="uploadList" class="note"></div>
+  </section>
+
+  <section class="card hidden" id="securityCard" aria-labelledby="secTitle">
+    <h2 id="secTitle" data-i18n="sec.title">Account security</h2>
+    <h3 style="margin:14px 0 4px;font-size:1rem" data-i18n="sec.2fa.h">Two-step sign-in (authenticator app)</h3>
+    <p class="note" data-i18n="sec.2fa.help">After your password, BAYAN asks for a 6-digit code from a free authenticator app on your phone, such as Google Authenticator, Microsoft Authenticator, Aegis or 2FAS. The same code lets you reset a forgotten password.</p>
+    <p id="secStatus" aria-live="polite"></p>
+    <div id="secOnBox" class="hidden">
+      <label for="secOnPassword"><span data-i18n="sec.pw.current">Current password</span><input id="secOnPassword" type="password" dir="ltr" autocomplete="current-password"></label>
+      <button type="button" id="secOn" data-i18n="sec.on">Turn on two-step sign-in</button>
+    </div>
+    <div id="secSetup" class="hidden">
+      <p class="note" data-i18n="sec.scan">Scan this QR code with your authenticator app, or type the key by hand. Then type the 6-digit code the app shows.</p>
+      <div id="secQr" style="max-width:220px;background:#fff;padding:8px"></div>
+      <p class="note"><span data-i18n="sec.key">Key</span> <code id="secKey" dir="ltr"></code></p>
+      <form id="secConfirmForm">
+        <label for="secConfirmCode"><span data-i18n="sec.confirm.label">6-digit code from the app</span><input id="secConfirmCode" type="text" dir="ltr" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required></label>
+        <button type="submit" data-i18n="sec.confirm">Confirm</button>
+      </form>
+    </div>
+    <div id="secCodes" class="hidden">
+      <p class="warnmsg" data-i18n="sec.codes.help">Save these backup codes somewhere safe. Each works once, if you lose your phone. They are shown only now.</p>
+      <pre id="secCodeList" dir="ltr"></pre>
+    </div>
+    <div id="secManage" class="hidden">
+      <form id="secNewCodesForm">
+        <label for="secNewCodesCode"><span data-i18n="auth.code">Authenticator code or backup code</span><input id="secNewCodesCode" type="text" dir="ltr" inputmode="numeric" autocomplete="one-time-code" maxlength="20" required></label>
+        <button type="submit" data-i18n="sec.newcodes">Make new backup codes</button>
+      </form>
+      <form id="secOffForm">
+        <label for="secOffPassword"><span data-i18n="auth.password">Password (10+ characters)</span><input id="secOffPassword" type="password" dir="ltr" autocomplete="current-password" required></label>
+        <label for="secOffCode"><span data-i18n="auth.code">Authenticator code or backup code</span><input id="secOffCode" type="text" dir="ltr" inputmode="numeric" autocomplete="one-time-code" maxlength="20" required></label>
+        <button type="submit" class="ghost" data-i18n="sec.off">Turn off two-step sign-in</button>
+      </form>
+    </div>
+    <h3 style="margin:14px 0 4px;font-size:1rem" data-i18n="sec.pw.h">Change password</h3>
+    <form id="pwForm">
+      <label for="pwCurrent"><span data-i18n="sec.pw.current">Current password</span><input id="pwCurrent" type="password" dir="ltr" autocomplete="current-password" required></label>
+      <label for="pwNew"><span data-i18n="auth.newpw">New password (10+ characters)</span><input id="pwNew" type="password" dir="ltr" autocomplete="new-password" minlength="10" required></label>
+      <button type="submit" data-i18n="sec.pw.submit">Change password</button>
+    </form>
+    <p class="note" id="secMsg" role="status"></p>
+    <p class="err" id="secErr" role="alert"></p>
   </section>
 
   <section class="card hidden" id="collCard" aria-labelledby="collTitle">
@@ -861,6 +920,7 @@ async function rerenderForLanguage() {
   if (planRec && !$('planBox').classList.contains('hidden')) renderPlan();
   renderTopicNote();
   if (membership) renderMembership(membership);
+  renderSecurity();
   if (run) { renderRun(run, true); }
   showProxyExample(proxyExampleLink);
   updateSelection();
@@ -872,7 +932,7 @@ function fillUiLangSelect() {
   $('uiLang').value = uiLang;
 }
 function showSignedIn(email) {
-  for (const id of ['searchCard', 'runsCard', 'collCard', 'translateCard', 'memberCard', 'logout', 'whoEmail']) $(id).classList.remove('hidden');
+  for (const id of ['searchCard', 'runsCard', 'collCard', 'translateCard', 'memberCard', 'securityCard', 'logout', 'whoEmail']) $(id).classList.remove('hidden');
   $('authCard').classList.add('hidden');
   $('whoEmail').textContent = email;
   loadRuns();
@@ -880,10 +940,12 @@ function showSignedIn(email) {
   loadMembership();
   loadTranslator();
   loadPlanner();
+  loadSecurity();
 }
 function showSignedOut() {
   proxyTemplate = '';
-  for (const id of ['searchCard', 'resultCard', 'gapCard', 'runsCard', 'collCard', 'translateCard', 'memberCard', 'logout', 'whoEmail']) $(id).classList.add('hidden');
+  for (const id of ['searchCard', 'resultCard', 'gapCard', 'runsCard', 'collCard', 'translateCard', 'memberCard', 'securityCard', 'logout', 'whoEmail']) $(id).classList.add('hidden');
+  resetSecurity();
   $('trOut').replaceChildren(); $('glList').replaceChildren(); $('trText').value = '';
   $('authCard').classList.remove('hidden');
 }
@@ -892,9 +954,127 @@ async function auth(kind) {
   try {
     const r = await post('/api/auth/' + kind, { email: $('email').value, password: $('password').value });
     $('password').value = '';
+    if (r.needs_2fa) {
+      loginChallenge = r.challenge;
+      $('authForm').classList.add('hidden');
+      $('codeForm').classList.remove('hidden');
+      $('loginCode').value = '';
+      $('loginCode').focus();
+      return;
+    }
     showSignedIn(r.email);
   } catch (e) { $('authErr').textContent = e.message; }
 }
+let loginChallenge = '';
+function backToSignIn() {
+  loginChallenge = '';
+  $('codeForm').classList.add('hidden');
+  $('forgotForm').classList.add('hidden');
+  $('authForm').classList.remove('hidden');
+}
+async function loginCode() {
+  $('authErr').textContent = '';
+  try {
+    const r = await post('/api/auth/login/2fa', { challenge: loginChallenge, code: $('loginCode').value });
+    $('loginCode').value = '';
+    backToSignIn();
+    showSignedIn(r.email);
+  } catch (e) {
+    $('authErr').textContent = e.message;
+    // An expired or used-up sign-in step cannot be retried: start again from the password.
+    if (/expired/i.test(e.message)) backToSignIn();
+  }
+}
+async function forgotPassword() {
+  $('authErr').textContent = ''; $('fgMsg').textContent = '';
+  try {
+    await post('/api/auth/forgot', { email: $('fgEmail').value, code: $('fgCode').value, new_password: $('fgPassword').value });
+    $('fgCode').value = ''; $('fgPassword').value = '';
+    backToSignIn();
+    $('email').value = $('fgEmail').value;
+    $('fgMsg').textContent = t('auth.forgot.done');
+  } catch (e) { $('authErr').textContent = e.message; }
+}
+
+/* ---------- account security: two-step sign-in and password ---------- */
+let security = null;
+function resetSecurity() {
+  security = null;
+  $('secQr').replaceChildren(); $('secKey').textContent = ''; $('secCodeList').textContent = '';
+  for (const id of ['secSetup', 'secCodes', 'secManage', 'secOnBox']) $(id).classList.add('hidden');
+  for (const id of ['secMsg', 'secErr', 'secStatus']) $(id).textContent = '';
+}
+function renderSecurity() {
+  if (!security) return;
+  $('secStatus').textContent = security.enabled
+    ? t('sec.status.on', { n: security.backup_codes_left }) : t('sec.status.off');
+  $('secOnBox').classList.toggle('hidden', security.enabled || !$('secSetup').classList.contains('hidden'));
+  $('secManage').classList.toggle('hidden', !security.enabled);
+}
+async function loadSecurity() {
+  try { security = await json('/api/auth/2fa'); renderSecurity(); }
+  catch (e) { $('secErr').textContent = e.message; }
+}
+function secReport(fn) {
+  return async ev => {
+    if (ev) ev.preventDefault();
+    $('secMsg').textContent = ''; $('secErr').textContent = '';
+    try { await fn(); } catch (e) { $('secErr').textContent = e.message; }
+  };
+}
+function showBackupCodes(codes) {
+  $('secCodeList').textContent = codes.join('\n');
+  $('secCodes').classList.remove('hidden');
+}
+$('secOn').onclick = secReport(async () => {
+  const pw = $('secOnPassword');
+  const r = await post('/api/auth/2fa/setup', {password: pw.value});
+  pw.value = '';
+  $('secQr').replaceChildren();
+  if (r.qr_svg) {
+    // The SVG is drawn by the server (segno) from the new key; parse it as SVG, never as HTML.
+    const doc = new DOMParser().parseFromString(r.qr_svg, 'image/svg+xml');
+    const svg = doc.documentElement;
+    if (svg && svg.nodeName.toLowerCase() === 'svg') {
+      svg.setAttribute('width', '200'); svg.setAttribute('height', '200');
+      svg.setAttribute('role', 'img'); svg.setAttribute('aria-label', t('sec.qr.alt'));
+      $('secQr').append(document.importNode(svg, true));
+    }
+  }
+  $('secQr').classList.toggle('hidden', !$('secQr').childElementCount);
+  $('secKey').textContent = r.secret.replace(/(.{4})/g, '$1 ').trim();
+  $('secCodes').classList.add('hidden');
+  $('secSetup').classList.remove('hidden');
+  $('secOnBox').classList.add('hidden');
+  $('secConfirmCode').value = '';
+  $('secConfirmCode').focus();
+});
+$('secConfirmForm').onsubmit = secReport(async () => {
+  const r = await post('/api/auth/2fa/confirm', { code: $('secConfirmCode').value });
+  $('secConfirmCode').value = '';
+  $('secSetup').classList.add('hidden'); $('secQr').replaceChildren(); $('secKey').textContent = '';
+  showBackupCodes(r.backup_codes);
+  $('secMsg').textContent = t('sec.on.done');
+  await loadSecurity();
+});
+$('secNewCodesForm').onsubmit = secReport(async () => {
+  const r = await post('/api/auth/2fa/backup-codes', { code: $('secNewCodesCode').value });
+  $('secNewCodesCode').value = '';
+  showBackupCodes(r.backup_codes);
+  await loadSecurity();
+});
+$('secOffForm').onsubmit = secReport(async () => {
+  await post('/api/auth/2fa/disable', { password: $('secOffPassword').value, code: $('secOffCode').value });
+  $('secOffPassword').value = ''; $('secOffCode').value = '';
+  $('secCodes').classList.add('hidden'); $('secCodeList').textContent = '';
+  $('secMsg').textContent = t('sec.off.done');
+  await loadSecurity();
+});
+$('pwForm').onsubmit = secReport(async () => {
+  await post('/api/auth/change-password', { current_password: $('pwCurrent').value, new_password: $('pwNew').value });
+  $('pwCurrent').value = ''; $('pwNew').value = '';
+  $('secMsg').textContent = t('sec.pw.done');
+});
 
 /* ---------- membership: keys, proxy template, my uploads ---------- */
 let proxyTemplate = '';
@@ -1824,6 +2004,18 @@ function developTopic(g, x) {
 /* ---------- wiring ---------- */
 $('authForm').onsubmit = ev => { ev.preventDefault(); auth('login'); };
 $('register').onclick = () => auth('register');
+$('codeForm').onsubmit = ev => { ev.preventDefault(); loginCode(); };
+$('codeCancel').onclick = () => { $('authErr').textContent = ''; backToSignIn(); };
+$('forgotLink').onclick = ev => {
+  ev.preventDefault();
+  $('authErr').textContent = ''; $('fgMsg').textContent = '';
+  $('authForm').classList.add('hidden'); $('codeForm').classList.add('hidden');
+  $('forgotForm').classList.remove('hidden');
+  $('fgEmail').value = $('email').value;
+  $('fgEmail').focus();
+};
+$('forgotForm').onsubmit = ev => { ev.preventDefault(); forgotPassword(); };
+$('fgCancel').onclick = () => { $('authErr').textContent = ''; backToSignIn(); };
 $('logout').onclick = async () => { await api('/api/auth/logout', { method: 'POST' }); selected.clear(); run = null; showSignedOut(); };
 $('search').onsubmit = ev => { ev.preventDefault(); search(); };
 $('planGo').onclick = () => suggestPlan(false);
