@@ -238,6 +238,26 @@ CREATE TABLE IF NOT EXISTS usage(
   id INTEGER PRIMARY KEY, user_id TEXT, month TEXT, model TEXT,
   input_tokens INTEGER, output_tokens INTEGER, created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
+-- Two-step sign-in (bayan/twofactor.py).
+CREATE TABLE IF NOT EXISTS user_totp(
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  ciphertext TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 0,
+  last_step INTEGER NOT NULL DEFAULT 0, created_at TEXT, enabled_at TEXT
+);
+CREATE TABLE IF NOT EXISTS backup_codes(
+  id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  code_hash TEXT NOT NULL, used_at TEXT
+);
+CREATE INDEX IF NOT EXISTS backup_codes_user ON backup_codes(user_id);
+CREATE TABLE IF NOT EXISTS twofa_challenges(
+  token_hash TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS auth_code_attempts(
+  id INTEGER PRIMARY KEY, key TEXT NOT NULL, created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS auth_code_attempts_key ON auth_code_attempts(key, created_at);
 """
 
 
