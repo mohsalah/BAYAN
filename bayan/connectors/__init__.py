@@ -7,9 +7,11 @@ from .europepmc import EuropePMCConnector
 from .inis import InisConnector
 from .openalex import OpenAlexConnector
 from .osti import OstiConnector
+from .sciencedirect import ScienceDirectConnector
 from .scopus import ScopusConnector
 from .semanticscholar import SemanticScholarConnector
 
 __all__ = ["ArxivConnector", "Connector", "ConnectorError", "ConnectorFactory", "CoreConnector",
            "CrossrefConnector", "DoajConnector", "EuropePMCConnector", "InisConnector",
-           "OpenAlexConnector", "OstiConnector", "ScopusConnector", "SemanticScholarConnector"]
+           "OpenAlexConnector", "OstiConnector", "ScienceDirectConnector", "ScopusConnector",
+           "SemanticScholarConnector"]

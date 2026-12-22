@@ -1,6 +1,7 @@
 """OSTI, INIS, DOAJ, Semantic Scholar, CORE and Scopus connectors. No live network: every
 response is a fixture shaped like the live answers observed when the connectors were written."""
 
+import json
 from contextlib import closing
 
 import httpx
@@ -17,12 +18,14 @@ from bayan.connectors import (
     DoajConnector,
     InisConnector,
     OstiConnector,
+    ScienceDirectConnector,
     ScopusConnector,
     SemanticScholarConnector,
     core,
     doaj,
     inis,
     osti,
+    sciencedirect,
     scopus,
     semanticscholar,
 )
@@ -697,3 +700,167 @@ def test_refresh_with_a_failing_library_keeps_the_others_and_is_not_complete(env
         after = conn.execute("SELECT last_refreshed_at FROM collections WHERE id = ?",
                              (cid,)).fetchone()[0]
     assert after == before  # the next refresh starts from the same date
+
+
+# ---------------------------------------------------------------- ScienceDirect
+
+SD_RESULT = {
+    "authors": [{"order": 2, "name": "Doe, Jane"}, {"order": 1, "name": "Roe, Ann"},
+                {"order": 3, "name": ""}],
+    "doi": "10.1016/J.ANUCENE.2018.01.001", "openAccess": False, "pii": "S0306454918300011",
+    "publicationDate": "2018-05-01", "sourceTitle": "Annals of Nuclear Energy",
+    "title": " CANDU lattice physics ", "uri": "https://www.sciencedirect.com/science/article/pii/"
+    "S0306454918300011?dgcid=api_sd_search-api-endpoint#top",
+}
+
+
+def sd_page(results, total):
+    return {"resultsFound": total, "results": results}
+
+
+def test_sciencedirect_parse():
+    p = sciencedirect.parse_result(SD_RESULT)
+    assert (p.source, p.id, p.year, p.title) == ("elsevier", "S0306454918300011", 2018,
+                                                 "CANDU lattice physics")
+    assert p.doi == "10.1016/j.anucene.2018.01.001" and p.category == "peer_reviewed"
+    assert p.authors == ["Roe, Ann", "Doe, Jane"] and p.venue == "Annals of Nuclear Energy"
+    assert p.landing_url == ("https://www.sciencedirect.com/science/article/pii/"
+                             "S0306454918300011")
+    assert not p.is_oa and not p.citations_reported
+    assert sciencedirect.parse_result({**SD_RESULT, "openAccess": True}).is_oa
+
+
+@pytest.mark.parametrize("pii,category", [
+    ("S0306454918300011", "peer_reviewed"), ("s0306454918300011", "peer_reviewed"),
+    ("B9780128000000000012", "other"), ("X1", "other"), ("", "other")])
+def test_sciencedirect_classification(pii, category):
+    assert sciencedirect.classify_result({"pii": pii})[0] == category
+
+
+def test_sciencedirect_sends_the_put_body_and_headers_and_pages_until_results_found():
+    seen = []
+    first = [{**SD_RESULT, "pii": f"S{i:016d}"} for i in range(100)]
+    client = recorder([(200, sd_page(first, 101), {}),
+                       (200, sd_page([SD_RESULT], 101), {})], seen)
+    conn = ScienceDirectConnector(FAKE_KEY, FAKE_TOKEN, client=client, sleep=no_sleep)
+    papers = list(conn.search(PROFILE))
+    assert len(papers) == 101 and len(seen) == 2
+    assert all(r.method == "PUT" for r in seen)
+    bodies = [json.loads(r.content) for r in seen]
+    assert bodies[0] == {"qs": "CANDU", "date": "2010-2020",
+                         "display": {"offset": 0, "show": 100, "sortBy": "relevance"}}
+    assert bodies[1]["display"]["offset"] == 100
+    assert seen[0].headers["x-els-apikey"] == FAKE_KEY
+    assert seen[0].headers["x-els-insttoken"] == FAKE_TOKEN
+    assert not conn.truncated and conn.warnings == []
+
+
+def test_sciencedirect_without_a_token_sends_no_token_header_and_skips_empty_records():
+    seen = []
+    doi_only = {"title": "doi only", "doi": "10.1016/J.X.2020.1"}
+    client = recorder([(200, sd_page([SD_RESULT, {"title": "no id"}, "junk", doi_only], 4),
+                        {})], seen)
+    conn = ScienceDirectConnector(FAKE_KEY, client=client, sleep=no_sleep)
+    assert [p.id for p in conn.search(PROFILE)] == ["S0306454918300011", "10.1016/j.x.2020.1"]
+    assert "x-els-insttoken" not in seen[0].headers
+
+
+def test_sciencedirect_stops_at_the_offset_cap(monkeypatch):
+    monkeypatch.setattr(sciencedirect, "MAX_OFFSET", 150)
+    page = [{**SD_RESULT, "pii": f"S{i:016d}"} for i in range(100)]
+    seen = []
+    client = recorder([(200, sd_page(page, 9999), {})] * 2, seen)
+    conn = ScienceDirectConnector(FAKE_KEY, client=client, sleep=no_sleep)
+    assert len(list(conn.search(PROFILE))) == 200 and len(seen) == 2
+    assert conn.truncated and "at most about 250" in conn.warnings[0]
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_sciencedirect_refusal_explains_access_without_the_key(status):
+    client = recorder([(status, {"service-error": {"status": {"statusText": FAKE_KEY}}}, {})], [])
+    conn = ScienceDirectConnector(FAKE_KEY, FAKE_TOKEN, client=client, sleep=no_sleep,
+                                  max_attempts=1)
+    with pytest.raises(ConnectorError) as exc:
+        list(conn.search(PROFILE))
+    assert str(exc.value) == sciencedirect.REFUSED
+    assert FAKE_KEY not in str(exc.value) and FAKE_TOKEN not in str(exc.value)
+    assert exc.value.__cause__ is None
+    assert FAKE_KEY not in repr(conn)
+
+
+def test_sciencedirect_skips_unsupported_types_and_long_or_empty_queries():
+    seen = []
+    conn = ScienceDirectConnector(FAKE_KEY, client=recorder([], seen), sleep=no_sleep)
+    only_proc = SearchProfile(query="CANDU", year_from=2010, year_to=2020,
+                              document_types=["proceedings"])
+    assert list(conn.search(only_proc)) == [] and seen == []
+    long_q = SearchProfile(query="x" * 300, year_from=2010, year_to=2020, document_types=[])
+    assert list(conn.search(long_q)) == [] and seen == []
+    assert "250 characters" in conn.warnings[0] and "skipped" in conn.warnings[0]
+    empty = SearchProfile(query="  ", year_from=2010, year_to=2020, document_types=[])
+    assert list(conn.search(empty)) == [] and seen == []
+    assert "needs search words" in conn.warnings[1]
+
+
+def test_sciencedirect_is_registered_but_planned_and_needs_a_user(tmp_path):
+    assert CAPABILITIES["elsevier"] is not None
+    lib = next(lib for lib in LIBRARIES if lib["id"] == "elsevier")
+    assert lib["status"] == "planned"
+    make = default_connector_factory(Settings(database_path=tmp_path / "sd.sqlite", app_secret_key=SECRET))
+    with pytest.raises(ConnectorError, match="signed-in user"):
+        make("elsevier")
+
+
+@pytest.fixture
+def elsevier_on(monkeypatch):
+    lib = next(lib for lib in LIBRARIES if lib["id"] == "elsevier")
+    monkeypatch.setitem(lib, "status", "available")
+
+
+SD_ONE = {"elsevier": [(200, sd_page([SD_RESULT], 1), {})]}
+SD_BODY = {"libraries": ["elsevier"], "profile": SEARCH}
+OTHER_KEY = "fake-elsevier-key-4444eeee5555ffff"
+OTHER_TOKEN = "fake-insttoken-6666aaaa7777bbbb"
+
+
+def test_sciencedirect_needs_a_key_then_falls_back_to_the_scopus_key(tmp_path, elsevier_on):
+    seen = []
+    with wired_app(tmp_path, seen, SD_ONE) as client:
+        register(client)
+        res = client.post("/api/search", json=SD_BODY)
+        assert res.status_code == 502
+        assert res.json()["detail"] == ("Add your Elsevier (or Scopus) API key under "
+                                        "Membership access first")
+        client.put("/api/membership/scopus/key", json={"key": FAKE_KEY})
+        client.put("/api/membership/scopus_insttoken/key", json={"key": FAKE_TOKEN})
+        res = client.post("/api/search", json=SD_BODY)
+        assert res.status_code == 200, res.text
+        assert res.json()["summary"]["by_library"] == {"elsevier": 1}
+        assert seen[0].headers["x-els-apikey"] == FAKE_KEY
+        assert seen[0].headers["x-els-insttoken"] == FAKE_TOKEN
+        assert FAKE_KEY not in res.text and FAKE_TOKEN not in res.text
+
+
+def test_sciencedirect_own_key_wins_and_never_takes_the_scopus_token(tmp_path, elsevier_on):
+    seen = []
+    with wired_app(tmp_path, seen, SD_ONE) as client:
+        register(client)
+        client.put("/api/membership/scopus/key", json={"key": FAKE_KEY})
+        client.put("/api/membership/scopus_insttoken/key", json={"key": FAKE_TOKEN})
+        client.put("/api/membership/elsevier/key", json={"key": OTHER_KEY})
+        res = client.post("/api/search", json=SD_BODY)
+        assert res.status_code == 200, res.text
+        assert seen[0].headers["x-els-apikey"] == OTHER_KEY
+        assert "x-els-insttoken" not in seen[0].headers
+
+
+def test_sciencedirect_own_token_goes_with_its_own_key(tmp_path, elsevier_on):
+    seen = []
+    with wired_app(tmp_path, seen, SD_ONE) as client:
+        register(client)
+        client.put("/api/membership/elsevier/key", json={"key": OTHER_KEY})
+        r = client.put("/api/membership/elsevier_insttoken/key", json={"key": OTHER_TOKEN})
+        assert r.status_code == 200 and OTHER_TOKEN not in r.text
+        res = client.post("/api/search", json=SD_BODY)
+        assert res.status_code == 200, res.text
+        assert seen[0].headers["x-els-insttoken"] == OTHER_TOKEN

@@ -50,9 +50,12 @@ LIBRARIES: list[Library] = [
      "status": "planned", "languages": [], "access_modes": [], "role": "search"},
     {"id": "ieee", "name": "IEEE Xplore", "tier": "membership", "status": "planned",
      "languages": ["en"], "access_modes": ["api_key", "proxy_url", "upload"], "role": "search"},
+    # Searched through the ScienceDirect Search API. "planned" until a live search with the
+    # owner's own key and institutional access works, like Scopus below.
     {"id": "elsevier", "name": "Elsevier / ScienceDirect", "tier": "membership",
      "status": "planned", "languages": ["en"],
-     "access_modes": ["api_key", "proxy_url", "upload"], "role": "search"},
+     "access_modes": ["api_key", "proxy_url", "upload"], "role": "search",
+     "needs": "your own Elsevier API key (the Scopus key works too) and institutional access"},
     # "planned" until a live search with the owner's own key and institutional access works;
     # then it flips to "available". Its key and institutional token can already be saved.
     {"id": "scopus", "name": "Scopus (Elsevier)", "tier": "membership", "status": "planned",
@@ -78,6 +81,7 @@ LIBRARIES: list[Library] = [
 
 # Extra secrets a user may save next to a library's key: id -> (library id, label).
 EXTRA_KEYS: dict[str, tuple[str, str]] = {
+    "elsevier_insttoken": ("elsevier", "Institutional token (optional, from your library)"),
     "scopus_insttoken": ("scopus", "Institutional token (optional, from your library)"),
 }
 
