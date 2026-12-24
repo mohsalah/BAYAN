@@ -4,6 +4,7 @@
   "access.none": "未列出开放副本",
   "auth.email": "电子邮箱",
   "auth.password": "密码（至少 10 个字符）",
+  "auth.invite": "邀请码（仅在创建账户时填写，如果您有的话）",
   "auth.register": "创建账户",
   "auth.signin": "登录",
   "auth.signout": "退出登录",

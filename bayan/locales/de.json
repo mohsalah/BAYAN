@@ -4,6 +4,7 @@
   "access.none": "keine offene Kopie angegeben",
   "auth.email": "E-Mail-Adresse",
   "auth.password": "Passwort (mindestens 10 Zeichen)",
+  "auth.invite": "Einladungscode (nur zum Erstellen eines Kontos, falls Sie einen erhalten haben)",
   "auth.register": "Konto erstellen",
   "auth.signin": "Anmelden",
   "auth.signout": "Abmelden",

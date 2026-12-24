@@ -21,6 +21,12 @@ class Settings:
     model_screener: str = "claude-haiku-5-5"
     cookie_secure: bool | None = None  # None = auto: Secure when served over https
     session_days: int = 14
+    # Sign-up: open in code defaults (tests), closed unless BAYAN_ALLOW_SIGNUP=1 in deployment.
+    # The first account is always allowed and becomes an admin.
+    allow_signup: bool = True
+    signup_invite_code: str | None = field(default=None, repr=False)
+    admin_emails: tuple[str, ...] = ()  # accounts made admin at startup
+    public_origins: tuple[str, ...] = ()  # extra host[:port] values the browser may use
     searches_per_hour: int = 20
     local_searches_per_hour: int = 120  # saved local-library runs (nothing is sent anywhere)
     lookups_per_hour: int = 20  # OpenAlex ID lookups per user per hour (collection foundations)
@@ -128,4 +134,20 @@ def load_settings() -> Settings:
         refresh_requests_per_hour=int(os.environ.get("BAYAN_REFRESH_REQUESTS_PER_HOUR", "200")),
         local_searches_per_hour=int(os.environ.get("BAYAN_LOCAL_SEARCHES_PER_HOUR", "120")),
         cookie_secure=_tristate(os.environ.get("BAYAN_COOKIE_SECURE", "")),
+        allow_signup=_tristate(os.environ.get("BAYAN_ALLOW_SIGNUP", "")) is True,
+        signup_invite_code=os.environ.get("BAYAN_SIGNUP_INVITE_CODE") or None,
+        admin_emails=tuple(e.strip().lower()
+                           for e in os.environ.get("BAYAN_ADMIN_EMAILS", "").split(",")
+                           if e.strip()),
+        public_origins=tuple(_host_of(o)
+                             for o in os.environ.get("BAYAN_PUBLIC_ORIGINS", "").split(",")
+                             if o.strip()),
     )
+
+
+def _host_of(value: str) -> str:
+    """host[:port], lower case, from "https://host:port" or a bare "host:port"."""
+    value = value.strip().lower()
+    if "://" in value:
+        value = value.split("://", 1)[1]
+    return value.split("/", 1)[0]

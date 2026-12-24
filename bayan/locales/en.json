@@ -4,6 +4,7 @@
   "access.none": "no open copy listed",
   "auth.email": "Email",
   "auth.password": "Password (10+ characters)",
+  "auth.invite": "Invite code (only to create an account, if you were given one)",
   "auth.register": "Create account",
   "auth.signin": "Sign in",
   "auth.signout": "Sign out",
