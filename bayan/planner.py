@@ -176,15 +176,16 @@ def build_prompt(req: PlanRequest) -> str:
             f"<area>\n{req.area.strip()}\n</area>")
 
 
-def _cache_key(model: str, prompt: str) -> str:
-    text = f"{PROMPT_VERSION}\n{model}\n{SYSTEM_PROMPT}\n{prompt}"
+def _cache_key(user_id: int, model: str, prompt: str) -> str:
+    # The user is part of the key: one user's cached answer is never served to another.
+    text = f"{PROMPT_VERSION}\n{model}\n{SYSTEM_PROMPT}\nuser:{user_id}\n{prompt}"
     return hashlib.sha256(text.encode()).hexdigest()
 
 
 def _call(conn: sqlite3.Connection, client: ReaderClient, user_id: int, prompt: str,
           fresh: bool) -> tuple[dict, str, bool]:
     """(model output, model, cached). Cached answers cost nothing and record no usage."""
-    key = _cache_key(client.model, prompt)
+    key = _cache_key(user_id, client.model, prompt)
     if not fresh:
         row = conn.execute("SELECT output, model FROM reader_cache WHERE cache_key = ?",
                            (key,)).fetchone()

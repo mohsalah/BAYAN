@@ -1,7 +1,7 @@
 """Automatic Crossref DOI lookup for papers found elsewhere without a DOI.
 
 Deterministic code, sequential requests, a per-run budget (a count and a time limit) and a
-cache (including "no match").
+cache (a "no match" expires after NO_MATCH_TTL_DAYS).
 A Crossref failure is counted and never fails the run. A DOI is only ever filled in when the
 paper has none, and only after the connector's confidence checks passed.
 """
@@ -16,6 +16,7 @@ from .connectors.crossref import DoiMatch, normalize_text
 from .models import Paper
 
 DOI_SOURCE = "crossref_lookup"
+NO_MATCH_TTL_DAYS = 30
 
 
 class DoiLooker(Protocol):
@@ -48,8 +49,12 @@ class DoiLookup:
         if paper.doi or not paper.title.strip() or paper.year is None:
             return  # nothing to look up, or the year cannot be verified
         key = cache_key(paper)
+        # A "no match" is kept only NO_MATCH_TTL_DAYS: Crossref gains records, so an old miss
+        # is looked up again (and replaced) instead of hiding a real DOI for ever.
         row = self._conn.execute(
-            "SELECT doi, score FROM doi_lookup_cache WHERE cache_key = ?", (key,)
+            "SELECT doi, score FROM doi_lookup_cache WHERE cache_key = ? AND (doi != '' OR "
+            "COALESCE(created_at, '') >= datetime('now', ?))",
+            (key, f"-{NO_MATCH_TTL_DAYS} days"),
         ).fetchone()
         if row is not None:
             self.counts["cache_hits"] += 1

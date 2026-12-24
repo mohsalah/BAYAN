@@ -284,14 +284,15 @@ def build_prompt(title: str, body: str, part: int, total: int) -> str:
 
 # --------------------------------------------------------------------------- run
 
-def _cache_key(model: str, prompt: str) -> str:
-    text = f"{PROMPT_VERSION}\n{model}\n{SYSTEM_PROMPT}\n{prompt}"
+def _cache_key(user_id: int, model: str, prompt: str) -> str:
+    # The user is part of the key: one user's cached answer is never served to another.
+    text = f"{PROMPT_VERSION}\n{model}\n{SYSTEM_PROMPT}\nuser:{user_id}\n{prompt}"
     return hashlib.sha256(text.encode()).hexdigest()
 
 
 def _cached_call(conn: sqlite3.Connection, client: ReaderClient, user_id: int,
                  prompt: str) -> tuple[dict, bool]:
-    key = _cache_key(client.model, prompt)
+    key = _cache_key(user_id, client.model, prompt)
     row = conn.execute("SELECT output FROM reader_cache WHERE cache_key = ?", (key,)).fetchone()
     if row:
         return json.loads(row["output"]), True

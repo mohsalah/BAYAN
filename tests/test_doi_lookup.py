@@ -376,3 +376,32 @@ def test_the_lookup_time_setting_reaches_the_search(tmp_path):
         assert res.status_code == 200, res.text
         lookup = res.json()["summary"]["doi_lookup"]
     assert crossref_calls == [] and lookup["skipped_over_time"] == 1
+
+
+def test_old_no_match_is_looked_up_again_but_a_fresh_one_is_not():
+    from bayan.doi_lookup import NO_MATCH_TTL_DAYS, cache_key
+    conn, calls = db(), []
+    fresh, old = paper("1"), paper("2", title="Another title here", author="Zed Zed")
+    conn.execute("INSERT INTO doi_lookup_cache(cache_key, doi) VALUES(?, '')", (cache_key(fresh),))
+    conn.execute("INSERT INTO doi_lookup_cache(cache_key, doi, created_at) "
+                 "VALUES(?, '', datetime('now', ?))",
+                 (cache_key(old), f"-{NO_MATCH_TTL_DAYS + 1} days"))
+    lookup = DoiLookup(conn, connector([], calls=calls), budget=5)
+    lookup(fresh)
+    lookup(old)
+    assert len(calls) == 1 and lookup.counts["cache_hits"] == 1
+    assert lookup.counts["attempted"] == 1 and lookup.counts["no_match"] == 1
+    row = conn.execute("SELECT created_at >= datetime('now', '-1 day') AS renewed "
+                       "FROM doi_lookup_cache WHERE cache_key = ?", (cache_key(old),)).fetchone()
+    assert row["renewed"] == 1  # the new miss restarts its clock
+
+
+def test_old_match_never_expires():
+    from bayan.doi_lookup import cache_key
+    conn, calls = db(), []
+    p = paper("1")
+    conn.execute("INSERT INTO doi_lookup_cache(cache_key, doi, score, created_at) "
+                 "VALUES(?, '10.9/old', 0.99, datetime('now', '-400 days'))", (cache_key(p),))
+    lookup = DoiLookup(conn, connector([], calls=calls), budget=5)
+    lookup(p)
+    assert not calls and p.doi == "10.9/old"

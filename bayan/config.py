@@ -19,7 +19,7 @@ class Settings:
     anthropic_api_key: str | None = field(default=None, repr=False)  # reader agent (M8)
     model_reader: str = "claude-sonnet-5-5"
     model_screener: str = "claude-haiku-5-5"
-    cookie_secure: bool = False
+    cookie_secure: bool | None = None  # None = auto: Secure when served over https
     session_days: int = 14
     searches_per_hour: int = 20
     local_searches_per_hour: int = 120  # saved local-library runs (nothing is sent anywhere)
@@ -72,6 +72,16 @@ def _seconds(name: str, default: str) -> float:
     return value
 
 
+def _tristate(value: str) -> bool | None:
+    """'1/true/yes' -> True, '0/false/no' -> False, anything else (unset) -> None (auto)."""
+    value = value.strip().lower()
+    if value in ("1", "true", "yes"):
+        return True
+    if value in ("0", "false", "no"):
+        return False
+    return None
+
+
 def load_settings() -> Settings:
     load_dotenv()
     return Settings(
@@ -117,5 +127,5 @@ def load_settings() -> Settings:
         auto_refresh_max_requests=int(os.environ.get("BAYAN_AUTO_REFRESH_MAX_REQUESTS", "20")),
         refresh_requests_per_hour=int(os.environ.get("BAYAN_REFRESH_REQUESTS_PER_HOUR", "200")),
         local_searches_per_hour=int(os.environ.get("BAYAN_LOCAL_SEARCHES_PER_HOUR", "120")),
-        cookie_secure=os.environ.get("BAYAN_COOKIE_SECURE", "").lower() in ("1", "true", "yes"),
+        cookie_secure=_tristate(os.environ.get("BAYAN_COOKIE_SECURE", "")),
     )
