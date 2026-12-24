@@ -164,14 +164,16 @@ def _clean(value: object) -> str:
 
 # --------------------------------------------------------------------------- model calls
 
-def _cache_key(version: str, system: str, model: str, prompt: str) -> str:
-    return hashlib.sha256(f"{version}\n{model}\n{system}\n{prompt}".encode()).hexdigest()
+def _cache_key(user_id: int, version: str, system: str, model: str, prompt: str) -> str:
+    # The user is part of the key: one user's cached answer is never served to another.
+    text = f"{version}\n{model}\n{system}\nuser:{user_id}\n{prompt}"
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
 def cached_call(conn: sqlite3.Connection, client: ReaderClient, user_id: int, version: str,
           system: str, schema: dict, prompt: str, fresh: bool = False) -> tuple[dict, bool]:
     """(model output, cached). Cached answers cost nothing and record no usage."""
-    key = _cache_key(version, system, client.model, prompt)
+    key = _cache_key(user_id, version, system, client.model, prompt)
     if not fresh:
         row = conn.execute("SELECT output FROM reader_cache WHERE cache_key = ?",
                            (key,)).fetchone()

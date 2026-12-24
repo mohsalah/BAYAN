@@ -207,6 +207,16 @@ from .translate import (
 COOKIE = "bayan_session"
 STATIC = Path(__file__).parent / "static"
 LOCALES = Path(__file__).parent / "locales"
+# Policy for served PDFs (see download_file): no other site may frame the file and it may
+# not submit forms. default-src/object-src 'none' are left out on purpose: they stop
+# Chrome's built-in PDF viewer from showing the file.
+PDF_CSP = "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+
+
+def _pdf_filename(paper_id: str) -> str:
+    """A plain file name for Content-Disposition, built from the paper id."""
+    stem = "".join(c if c.isalnum() or c in "-_." else "_" for c in paper_id).strip("._")
+    return f"{stem[:80] or 'paper'}.pdf"
 
 
 log = logging.getLogger("bayan.api")
@@ -645,11 +655,24 @@ def create_app(
 
     User = Annotated[sqlite3.Row, Depends(current_user)]
 
-    def start_session(response: Response, conn: sqlite3.Connection, user_id: int) -> None:
+    def cookie_secure(request: Request) -> bool:
+        """Mark the session cookie Secure when set, or when the page came over https.
+
+        BAYAN_COOKIE_SECURE=1/0 forces it. Otherwise (auto) it follows the scheme the browser
+        used, including X-Forwarded-Proto from a TLS proxy; trusting that header can only make
+        the cookie stricter, never weaker.
+        """
+        if settings.cookie_secure is not None:
+            return settings.cookie_secure
+        forwarded = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+        return request.url.scheme == "https" or forwarded == "https"
+
+    def start_session(request: Request, response: Response, conn: sqlite3.Connection,
+                      user_id: int) -> None:
         token = create_session(conn, user_id, settings.session_days)
         response.set_cookie(
             COOKIE, token, max_age=settings.session_days * 86400, httponly=True,
-            samesite="lax", secure=settings.cookie_secure,
+            samesite="lax", secure=cookie_secure(request),
         )
 
     @app.get("/", include_in_schema=False)
@@ -684,7 +707,7 @@ def create_app(
         return list(CATEGORY_INFO)
 
     @app.post("/api/auth/register", status_code=201)
-    def register(body: Credentials, response: Response, conn: Conn) -> dict:
+    def register(body: Credentials, request: Request, response: Response, conn: Conn) -> dict:
         try:
             email = normalize_email(body.email)
             check_password_policy(body.password)
@@ -698,11 +721,11 @@ def create_app(
             conn.commit()
         except sqlite3.IntegrityError as exc:
             raise HTTPException(409, "An account with this email already exists") from exc
-        start_session(response, conn, cur.lastrowid)
+        start_session(request, response, conn, cur.lastrowid)
         return {"email": email}
 
     @app.post("/api/auth/login")
-    def login(body: Credentials, response: Response, conn: Conn) -> dict:
+    def login(body: Credentials, request: Request, response: Response, conn: Conn) -> dict:
         row = conn.execute(
             "SELECT id, email, password_hash FROM users WHERE email = ?",
             (body.email.strip().lower(),),
@@ -713,7 +736,7 @@ def create_app(
         if twofactor.is_enabled(conn, row["id"]):
             # Password was right; the session starts only after the second step.
             return {"needs_2fa": True, "challenge": twofactor.new_challenge(conn, row["id"])}
-        start_session(response, conn, row["id"])
+        start_session(request, response, conn, row["id"])
         return {"email": row["email"]}
 
     def second_factor_ok(conn: sqlite3.Connection, user_id: int, code: str) -> bool:
@@ -742,14 +765,15 @@ def create_app(
         conn.commit()
 
     @app.post("/api/auth/login/2fa")
-    def login_second_step(body: TwoFactorLogin, response: Response, conn: Conn) -> dict:
+    def login_second_step(body: TwoFactorLogin, request: Request, response: Response,
+                          conn: Conn) -> dict:
         user_id = twofactor.challenge_user(conn, body.challenge)
         if user_id is None:
             raise HTTPException(401, "Sign-in step expired. Sign in again.")
         if not second_factor_ok(conn, user_id, body.code):
             raise HTTPException(401, "That code is not right")
         twofactor.end_challenge(conn, body.challenge)
-        start_session(response, conn, user_id)
+        start_session(request, response, conn, user_id)
         row = conn.execute("SELECT email FROM users WHERE id = ?", (user_id,)).fetchone()
         return {"email": row["email"]}
 
@@ -823,14 +847,15 @@ def create_app(
         return {"ok": True}
 
     @app.post("/api/auth/change-password")
-    def change_password(body: ChangePassword, user: User, response: Response,
+    def change_password(body: ChangePassword, user: User, request: Request,
+                        response: Response,
                         conn: Conn) -> dict:
         row = conn.execute("SELECT password_hash FROM users WHERE id = ?",
                            (user["id"],)).fetchone()
         if not verify_password(body.current_password, row["password_hash"]):
             raise HTTPException(400, "Current password is not right")
         set_password(conn, user["id"], body.new_password)
-        start_session(response, conn, user["id"])
+        start_session(request, response, conn, user["id"])
         return {"ok": True}
 
     @app.post("/api/auth/logout")
@@ -838,7 +863,8 @@ def create_app(
         token = session_token(request)
         if token:
             end_session(conn, token)
-        response.delete_cookie(COOKIE)
+        response.delete_cookie(COOKIE, httponly=True, samesite="lax",
+                               secure=cookie_secure(request))
         return {"ok": True}
 
     @app.get("/api/me")
@@ -1619,9 +1645,17 @@ def create_app(
         path = pdf_path(settings.pdf_root, user["id"], source, paper_id)
         if row is None or row["status"] not in DOWNLOADED or not path.is_file():
             raise HTTPException(404, "No validated PDF for this paper")
+        # A downloaded PDF is third-party content served from our origin. Shown inline (the
+        # page opens it in a new tab), but under a policy that lets it load nothing, run no
+        # script of ours and sit in no frame; `sandbox` is left out because Chrome refuses to
+        # render a PDF in a sandboxed document.
         return FileResponse(path, media_type="application/pdf",
+                            filename=_pdf_filename(paper_id), content_disposition_type="inline",
                             headers={"Cache-Control": "private, no-store",
-                                     "X-Content-Type-Options": "nosniff"})
+                                     "X-Content-Type-Options": "nosniff",
+                                     "Content-Security-Policy": PDF_CSP,
+                                     "Cross-Origin-Resource-Policy": "same-origin",
+                                     "X-Frame-Options": "DENY"})
 
     # ---- Manuals: added by URL or upload, never searched for; private to the owner ----
 

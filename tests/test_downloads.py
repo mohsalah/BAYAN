@@ -661,3 +661,26 @@ def test_network_errors_are_reported_not_raised():
                 sleep=lambda s: None, max_retries=1)
     res = f.fetch("https://h.example/x", downloads.json_sink)
     assert res.code == "network_error"
+
+
+def test_served_pdf_carries_safety_headers(make_env):
+    env = make_env([paper(1, oa_url="https://oa.example/p1.pdf")])
+    env.net.routes["https://oa.example/p1.pdf"] = lambda r: pdf_resp()
+    run_job(env, "W1")
+    r = env.client.get("/api/downloads/file", params={"source": "openalex", "paper_id": "W1"})
+    assert r.status_code == 200
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert r.headers["cache-control"] == "private, no-store"
+    assert "frame-ancestors 'none'" in r.headers["content-security-policy"]
+    assert "default-src" not in r.headers["content-security-policy"]  # breaks Chrome's viewer
+    assert r.headers["x-frame-options"] == "DENY"
+    assert r.headers["content-disposition"].startswith("inline")
+    assert 'filename="W1.pdf"' in r.headers["content-disposition"]
+
+
+@pytest.mark.parametrize("paper_id, name", [
+    ("W1", "W1.pdf"), ("10.1/a b\"c", "10.1_a_b_c.pdf"), ("../..", "paper.pdf"), ("", "paper.pdf"),
+])
+def test_pdf_filename_is_plain(paper_id, name):
+    from bayan.api import _pdf_filename
+    assert _pdf_filename(paper_id) == name
