@@ -201,6 +201,7 @@ textarea.prompt{min-height:230px;font-family:ui-monospace,Menlo,Consolas,monospa
     <form id="authForm">
       <label for="email"><span data-i18n="auth.email">Email</span><input id="email" type="email" dir="ltr" autocomplete="username" required></label>
       <label for="password"><span data-i18n="auth.password">Password (10+ characters)</span><input id="password" type="password" dir="ltr" autocomplete="current-password" required></label>
+      <label for="inviteCode"><span data-i18n="auth.invite">Invite code (only to create an account, if you were given one)</span><input id="inviteCode" type="text" dir="ltr" autocomplete="off" maxlength="200"></label>
       <button type="submit" id="login" data-i18n="auth.signin">Sign in</button>
       <button type="button" class="ghost" id="register" data-i18n="auth.register">Create account</button>
     </form>
@@ -952,7 +953,9 @@ function showSignedOut() {
 async function auth(kind) {
   $('authErr').textContent = '';
   try {
-    const r = await post('/api/auth/' + kind, { email: $('email').value, password: $('password').value });
+    const body = { email: $('email').value, password: $('password').value };
+    if (kind === 'register' && $('inviteCode').value.trim()) body.invite_code = $('inviteCode').value.trim();
+    const r = await post('/api/auth/' + kind, body);
     $('password').value = '';
     if (r.needs_2fa) {
       loginChallenge = r.challenge;

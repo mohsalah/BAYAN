@@ -380,6 +380,7 @@ def queue_auto_refreshes(conn: sqlite3.Connection, days: int, max_requests: int)
     rows = conn.execute(
         "SELECT c.id, c.user_id FROM collections c WHERE c.profile IS NOT NULL"
         " AND COALESCE(c.libraries, '[]') != '[]'"
+        " AND EXISTS (SELECT 1 FROM users u WHERE u.id = c.user_id AND u.disabled_at IS NULL)"
         " AND julianday(COALESCE(c.last_refreshed_at, c.created_at)) <= julianday('now', ?)"
         " AND NOT EXISTS (SELECT 1 FROM collection_refreshes r WHERE r.collection_id = c.id"
         " AND julianday(r.started_at) > julianday('now', ?)) ORDER BY c.id",

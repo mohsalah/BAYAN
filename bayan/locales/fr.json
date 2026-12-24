@@ -4,6 +4,7 @@
   "access.none": "aucune copie ouverte indiquée",
   "auth.email": "Adresse e-mail",
   "auth.password": "Mot de passe (10 caractères ou plus)",
+  "auth.invite": "Code d'invitation (seulement pour créer un compte, si vous en avez reçu un)",
   "auth.register": "Créer un compte",
   "auth.signin": "Se connecter",
   "auth.signout": "Se déconnecter",

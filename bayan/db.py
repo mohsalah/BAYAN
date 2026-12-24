@@ -258,6 +258,7 @@ CREATE TABLE IF NOT EXISTS auth_code_attempts(
   id INTEGER PRIMARY KEY, key TEXT NOT NULL, created_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS auth_code_attempts_key ON auth_code_attempts(key, created_at);
+CREATE TABLE IF NOT EXISTS retired_user_ids(id INTEGER PRIMARY KEY);
 """
 
 
@@ -280,6 +281,7 @@ COLUMNS_ADDED = {
                ("openalex_status", "TEXT"), ("authors", "TEXT")),
     "downloads": (("page_count", "INTEGER"), ("pages_with_text", "INTEGER"),
                   ("index_status", "TEXT")),
+    "users": (("is_admin", "INTEGER NOT NULL DEFAULT 0"), ("disabled_at", "TEXT")),
 }
 
 

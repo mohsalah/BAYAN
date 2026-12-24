@@ -1,19 +1,23 @@
 """FastAPI app: accounts, library/language reference data, search runs and a small web UI."""
 
 import csv
+import hmac
 import io
 import json
 import logging
+import shutil
 import sqlite3
 import threading
+import time
 from contextlib import asynccontextmanager, closing
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal
+from urllib.parse import urlsplit
 
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field, ValidationError, field_validator
 from pypdf import PdfReader
 
@@ -22,6 +26,7 @@ from . import collection as coll
 from . import refresh as rf
 from .analysis import MAX_GAP_TEXT, build_packet, gap_prompt, proposal_prompt
 from .auth import (
+    DUMMY_HASH,
     check_password_policy,
     create_session,
     end_session,
@@ -222,9 +227,15 @@ def _pdf_filename(paper_id: str) -> str:
 log = logging.getLogger("bayan.api")
 
 
+# Any password longer than this is refused before hashing (new ones are capped lower).
+PASSWORD_FIELD_MAX = 1024
+Password = Annotated[str, Field(max_length=PASSWORD_FIELD_MAX)]
+
+
 class Credentials(BaseModel):
-    email: str
-    password: str
+    email: str = Field(max_length=320)
+    password: Password
+    invite_code: str | None = Field(default=None, max_length=200)
 
 
 class TwoFactorLogin(BaseModel):
@@ -237,23 +248,23 @@ class CodeBody(BaseModel):
 
 
 class DisableTwoFactor(BaseModel):
-    password: str
+    password: Password
     code: str = Field(min_length=1, max_length=40)
 
 
 class PasswordBody(BaseModel):
-    password: str
+    password: Password
 
 
 class ForgotPassword(BaseModel):
     email: str = Field(max_length=320)
     code: str = Field(min_length=1, max_length=40)
-    new_password: str
+    new_password: Password
 
 
 class ChangePassword(BaseModel):
-    current_password: str
-    new_password: str
+    current_password: Password
+    new_password: Password
 
 
 # "Forgot password?" tries allowed per email and per client address in one window.
@@ -262,6 +273,23 @@ FORGOT_WINDOW_SECONDS = 15 * 60
 CODE_CHECK_LIMIT = 10  # code checks per account per window
 LOOPBACK_CLIENTS = frozenset({"127.0.0.1", "::1", "unknown"})
 FORGOT_FAILED = "Email or code is not right"
+# Failed sign-ins allowed per email and per client address in one window.
+LOGIN_EMAIL_LIMIT = 10
+LOGIN_CLIENT_LIMIT = 40
+INVITE_CLIENT_LIMIT = 10  # wrong invite codes per client per window
+INVITE_GLOBAL_LIMIT = 50  # wrong invite codes from everybody per window
+LOGIN_FAILED = "Wrong email or password"
+TOO_MANY = "Too many tries. Wait 15 minutes and try again."
+UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
+def _origin_host(value: str) -> str | None:
+    """host[:port] of an Origin or Referer value, lower case; None when it has none."""
+    try:
+        parts = urlsplit(value.strip())
+    except ValueError:
+        return None
+    return parts.netloc.lower() or None
 
 
 class PaperRef(BaseModel):
@@ -615,6 +643,12 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         init_db(settings.database_path)
+        if settings.admin_emails:
+            with closing(connect(settings.database_path)) as conn:
+                marks = ",".join("?" * len(settings.admin_emails))
+                conn.execute(f"UPDATE users SET is_admin = 1 WHERE email IN ({marks})",
+                             settings.admin_emails)
+                conn.commit()
         stop = threading.Event()
         workers = []
         if settings.job_resume_interval > 0:
@@ -630,6 +664,24 @@ def create_app(
             worker.join(timeout=5)
 
     app = FastAPI(title="BAYAN", version=__version__, lifespan=lifespan)
+
+    @app.middleware("http")
+    async def same_origin_only(request: Request, call_next):
+        """Refuse state-changing API calls that a browser sent from another site.
+
+        Browsers add Origin (or at least Referer) to cross-site POSTs; a request with neither
+        comes from a script or the command line, which cannot ride on the user's cookie.
+        """
+        if request.method in UNSAFE_METHODS and request.url.path.startswith("/api/"):
+            source = request.headers.get("origin") or request.headers.get("referer")
+            if source:
+                expected = (request.headers.get("x-forwarded-host")
+                            or request.headers.get("host") or "").split(",")[0].strip().lower()
+                if (_origin_host(source) != expected
+                        and _origin_host(source) not in settings.public_origins):
+                    return JSONResponse({"detail": "Request from another site was refused"},
+                                        status_code=403)
+        return await call_next(request)
 
     def get_conn():
         conn = connect(settings.database_path)
@@ -654,6 +706,16 @@ def create_app(
         return user
 
     User = Annotated[sqlite3.Row, Depends(current_user)]
+
+    def require_admin(user: User) -> sqlite3.Row:
+        if not user["is_admin"]:
+            raise HTTPException(403, "Only an administrator can do this")
+        return user
+
+    Admin = Annotated[sqlite3.Row, Depends(require_admin)]
+
+    def client_of(request: Request) -> str:
+        return request.client.host if request.client else "unknown"
 
     def cookie_secure(request: Request) -> bool:
         """Mark the session cookie Secure when set, or when the page came over https.
@@ -708,31 +770,95 @@ def create_app(
 
     @app.post("/api/auth/register", status_code=201)
     def register(body: Credentials, request: Request, response: Response, conn: Conn) -> dict:
+        closed = "Sign-up is closed. Ask the administrator for an invite."
+        invited = False
+        if not settings.allow_signup and body.invite_code:
+            # Wrong invite codes are capped per client and for everybody together.
+            client = client_of(request)
+            keys = ["invite:all"] + ([] if client in LOOPBACK_CLIENTS
+                                     else [f"invite:ip:{client}"])
+            limits = {"invite:all": INVITE_GLOBAL_LIMIT}
+            if any(twofactor.limit_reached(conn, k, limits.get(k, INVITE_CLIENT_LIMIT),
+                                           FORGOT_WINDOW_SECONDS) for k in keys):
+                raise HTTPException(429, TOO_MANY)
+            invited = bool(settings.signup_invite_code and hmac.compare_digest(
+                body.invite_code.encode(), settings.signup_invite_code.encode()))
+            if not invited:
+                for k in keys:
+                    twofactor.record_attempt(conn, k)
         try:
             email = normalize_email(body.email)
             check_password_policy(body.password)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
+        password_hash = hash_password(body.password)
+        # One writer at a time, so two first sign-ups cannot both become administrator.
+        conn.execute("BEGIN IMMEDIATE")
         try:
-            cur = conn.execute(
-                "INSERT INTO users(email, password_hash) VALUES(?,?)",
-                (email, hash_password(body.password)),
-            )
+            first = conn.execute("SELECT 1 FROM users LIMIT 1").fetchone() is None
+            # The first account may always be made (it becomes the administrator).
+            if not (first or settings.allow_signup or invited):
+                raise HTTPException(403, closed)
+            # Ids of deleted accounts are never given out again (files and caches use them).
+            user_id = conn.execute(
+                "SELECT MAX(COALESCE((SELECT MAX(id) FROM users), 0),"
+                " COALESCE((SELECT MAX(id) FROM retired_user_ids), 0)) + 1").fetchone()[0]
+            conn.execute(
+                "INSERT INTO users(id, email, password_hash, is_admin) VALUES(?,?,?,?)",
+                (user_id, email, password_hash, int(first or email in settings.admin_emails)))
             conn.commit()
         except sqlite3.IntegrityError as exc:
+            conn.rollback()
             raise HTTPException(409, "An account with this email already exists") from exc
-        start_session(request, response, conn, cur.lastrowid)
+        except BaseException:
+            conn.rollback()
+            raise
+        start_session(request, response, conn, user_id)
         return {"email": email}
 
     @app.post("/api/auth/login")
     def login(body: Credentials, request: Request, response: Response, conn: Conn) -> dict:
+        email = body.email.strip().lower()
+        client = client_of(request)
+        email_key, client_key = f"login:email:{email}", f"login:ip:{client}"
+        # Behind a local reverse proxy every client looks like loopback; only the
+        # per-email counter applies then, so one shared counter cannot lock everybody out.
+        limits = {email_key: LOGIN_EMAIL_LIMIT}
+        if client not in LOOPBACK_CLIENTS:
+            limits[client_key] = LOGIN_CLIENT_LIMIT
+        # Check and count in one write lock, before the slow password check, so many
+        # parallel tries cannot all pass the check while the first is still hashing.
+        now = time.time()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            for key, limit in limits.items():
+                used = conn.execute(
+                    "SELECT COUNT(*) FROM auth_code_attempts WHERE key = ? AND created_at >= ?",
+                    (key, now - FORGOT_WINDOW_SECONDS)).fetchone()[0]
+                if used >= limit:
+                    raise HTTPException(429, TOO_MANY)
+            attempt_ids = {key: conn.execute(
+                "INSERT INTO auth_code_attempts(key, created_at) VALUES(?,?)",
+                (key, now)).lastrowid for key in limits}
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
         row = conn.execute(
-            "SELECT id, email, password_hash FROM users WHERE email = ?",
-            (body.email.strip().lower(),),
+            "SELECT id, email, password_hash, disabled_at FROM users WHERE email = ?",
+            (email,),
         ).fetchone()
-        # Same message for unknown email and wrong password.
-        if row is None or not verify_password(body.password, row["password_hash"]):
-            raise HTTPException(401, "Wrong email or password")
+        # An unknown email costs the same hashing time as a wrong password.
+        ok = verify_password(body.password, row["password_hash"] if row else DUMMY_HASH)
+        # Same message for unknown email, wrong password and a disabled account.
+        if row is None or not ok or row["disabled_at"] is not None:
+            raise HTTPException(401, LOGIN_FAILED)
+        # Right password: this try does not count, and the account's failed tries are
+        # cleared, so somebody guessing cannot keep the owner locked out.
+        conn.execute("DELETE FROM auth_code_attempts WHERE key = ?", (email_key,))
+        conn.executemany("DELETE FROM auth_code_attempts WHERE id = ?",
+                         [(i,) for i in attempt_ids.values()])
+        conn.commit()
         if twofactor.is_enabled(conn, row["id"]):
             # Password was right; the session starts only after the second step.
             return {"needs_2fa": True, "challenge": twofactor.new_challenge(conn, row["id"])}
@@ -768,6 +894,10 @@ def create_app(
     def login_second_step(body: TwoFactorLogin, request: Request, response: Response,
                           conn: Conn) -> dict:
         user_id = twofactor.challenge_user(conn, body.challenge)
+        if user_id is not None and conn.execute(
+                "SELECT disabled_at FROM users WHERE id = ?", (user_id,)
+        ).fetchone()["disabled_at"] is not None:
+            user_id = None
         if user_id is None:
             raise HTTPException(401, "Sign-in step expired. Sign in again.")
         if not second_factor_ok(conn, user_id, body.code):
@@ -824,7 +954,7 @@ def create_app(
     @app.post("/api/auth/forgot")
     def forgot_password(body: ForgotPassword, request: Request, conn: Conn) -> dict:
         email = body.email.strip().lower()
-        client = request.client.host if request.client else "unknown"
+        client = client_of(request)
         # The email counter is always bumped; the per-address one is skipped for loopback clients.
         by_email = twofactor.too_many(conn, f"forgot:email:{email}", FORGOT_LIMIT,
                                       FORGOT_WINDOW_SECONDS)
@@ -833,7 +963,7 @@ def create_app(
         by_client = client not in LOOPBACK_CLIENTS and twofactor.too_many(
             conn, f"forgot:ip:{client}", FORGOT_LIMIT * 4, FORGOT_WINDOW_SECONDS)
         if by_email or by_client:
-            raise HTTPException(429, "Too many tries. Wait 15 minutes and try again.")
+            raise HTTPException(429, TOO_MANY)
         # Check the new password first, so a weak one does not use up a backup code.
         try:
             check_password_policy(body.new_password)
@@ -869,7 +999,85 @@ def create_app(
 
     @app.get("/api/me")
     def me(user: User, conn: Conn) -> dict:
-        return {"email": user["email"], "two_factor": twofactor.is_enabled(conn, user["id"])}
+        return {"email": user["email"], "two_factor": twofactor.is_enabled(conn, user["id"]),
+                "is_admin": bool(user["is_admin"])}
+
+    def target_user(conn: sqlite3.Connection, admin: sqlite3.Row, user_id: int) -> sqlite3.Row:
+        if user_id == admin["id"]:
+            raise HTTPException(400, "You cannot do this to your own account")
+        row = conn.execute("SELECT id, email FROM users WHERE id = ?", (user_id,)).fetchone()
+        if row is None:
+            raise HTTPException(404, "No such user")
+        return row
+
+    def cancel_jobs_of(conn: sqlite3.Connection, user_id: int, statuses: tuple[str, ...]) -> int:
+        """Cancel the user's jobs in these states; a worker stops at its next heartbeat."""
+        marks = ",".join("?" * len(statuses))
+        return conn.execute(
+            "UPDATE jobs SET status = 'cancelled', error = 'account disabled',"
+            f" updated_at = CURRENT_TIMESTAMP WHERE status IN ({marks})"
+            " AND json_extract(payload, '$.user_id') = ?", (*statuses, user_id)).rowcount
+
+    @app.get("/api/admin/users")
+    def admin_users(admin: Admin, conn: Conn) -> list[dict]:
+        rows = conn.execute(
+            "SELECT u.id, u.email, u.created_at, u.is_admin, u.disabled_at, "
+            "EXISTS(SELECT 1 FROM sessions s WHERE s.user_id = u.id) AS signed_in "
+            "FROM users u ORDER BY u.id"
+        ).fetchall()
+        return [{"id": r["id"], "email": r["email"], "created_at": r["created_at"],
+                 "is_admin": bool(r["is_admin"]), "disabled": r["disabled_at"] is not None,
+                 "disabled_at": r["disabled_at"], "signed_in": bool(r["signed_in"]),
+                 "two_factor": twofactor.is_enabled(conn, r["id"])} for r in rows]
+
+    @app.post("/api/admin/users/{user_id}/disable")
+    def admin_disable(user_id: int, admin: Admin, conn: Conn) -> dict:
+        target_user(conn, admin, user_id)
+        conn.execute("UPDATE users SET disabled_at = COALESCE(disabled_at, ?) WHERE id = ?",
+                     (datetime.now(UTC).isoformat(timespec="seconds"), user_id))
+        conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM twofa_challenges WHERE user_id = ?", (user_id,))
+        cancelled = cancel_jobs_of(conn, user_id, ("pending", "running"))
+        conn.commit()
+        return {"id": user_id, "disabled": True, "jobs_cancelled": cancelled}
+
+    @app.post("/api/admin/users/{user_id}/enable")
+    def admin_enable(user_id: int, admin: Admin, conn: Conn) -> dict:
+        target_user(conn, admin, user_id)
+        conn.execute("UPDATE users SET disabled_at = NULL WHERE id = ?", (user_id,))
+        conn.commit()
+        return {"id": user_id, "disabled": False}
+
+    @app.delete("/api/admin/users/{user_id}")
+    def admin_delete(user_id: int, admin: Admin, conn: Conn) -> dict:
+        """Delete an account and everything it owns (rows cascade; its PDFs are removed)."""
+        target_user(conn, admin, user_id)
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            # A job still working (recent heartbeat) would write files after the delete.
+            busy = conn.execute(
+                "SELECT COUNT(*) FROM jobs WHERE status = 'running'"
+                " AND json_extract(payload, '$.user_id') = ?"
+                " AND COALESCE(updated_at, created_at) > datetime('now', ?)",
+                (user_id, f"-{int(settings.job_stale_seconds)} seconds")).fetchone()[0]
+            if busy:
+                raise HTTPException(409, "This account has a job running. Disable the account "
+                                         "first, wait a minute, then delete it.")
+            cancel_jobs_of(conn, user_id, ("pending", "running"))
+            # These tables keep the user without a foreign key, so clear them by hand.
+            conn.execute("DELETE FROM page_search WHERE user_id = ?", (user_id,))
+            conn.execute("DELETE FROM usage WHERE user_id = ?", (str(user_id),))
+            conn.execute("DELETE FROM auth_code_attempts WHERE key = ?", (f"2fa-user:{user_id}",))
+            conn.execute("INSERT OR IGNORE INTO retired_user_ids(id) VALUES(?)", (user_id,))
+            conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+        pdf_dir = Path(settings.pdf_root) / str(user_id)
+        if pdf_dir.is_dir():
+            shutil.rmtree(pdf_dir, ignore_errors=True)
+        return {"id": user_id, "deleted": True}
 
     @app.post("/api/search")
     def search(body: SearchRequest, user: User, conn: Conn) -> dict:

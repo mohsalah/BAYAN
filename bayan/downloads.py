@@ -626,7 +626,8 @@ def run_download_job(db_path: Path, job_id: int, fetcher: Fetcher, settings: Set
                 log.warning("download failed for %s/%s: %s", source, paper_id, type(exc).__name__)
                 save_record(conn, user_id, source, paper_id, status=NEEDS_ACCESS,
                             reason="internal_error", detail=REASONS["internal_error"])
-            set_job(conn, job_id, "running")  # heartbeat
+            if not set_job(conn, job_id, "running"):  # heartbeat
+                return  # cancelled (account disabled or deleted)
         set_job(conn, job_id, "done")
     except Exception as exc:
         log.warning("download job %s failed: %s", job_id, type(exc).__name__)
@@ -635,10 +636,13 @@ def run_download_job(db_path: Path, job_id: int, fetcher: Fetcher, settings: Set
         conn.close()
 
 
-def set_job(conn: sqlite3.Connection, job_id: int, status: str, error: str | None = None) -> None:
-    conn.execute("UPDATE jobs SET status = ?, error = ?, updated_at = CURRENT_TIMESTAMP"
-                 " WHERE id = ?", (status, error, job_id))
+def set_job(conn: sqlite3.Connection, job_id: int, status: str, error: str | None = None) -> bool:
+    """Set a job's status. A job an administrator cancelled stays cancelled: then nothing
+    changes and False is returned, so a worker can stop."""
+    cur = conn.execute("UPDATE jobs SET status = ?, error = ?, updated_at = CURRENT_TIMESTAMP"
+                       " WHERE id = ? AND status != 'cancelled'", (status, error, job_id))
     conn.commit()
+    return cur.rowcount == 1
 
 
 def resume_stale_jobs(db_path: Path, fetcher: Fetcher, settings: Settings) -> list[int]:
