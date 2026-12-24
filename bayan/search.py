@@ -349,23 +349,32 @@ def _store_paper(conn: sqlite3.Connection, p: Paper) -> None:
             (openalex_id,)).fetchone()[0]
     # An upsert, not a replace: a later record without OpenAlex data (no W-id, no yearly counts,
     # no reference list) keeps what an earlier one stored.
+    # The papers table is shared by all users, so an empty text field (doi, title, abstract,
+    # oa_url, ...) or an empty keyword list never blanks a value stored earlier.
     conn.execute(
         "INSERT INTO papers(source, id, doi, title, abstract, year, native_type,"
         " category, category_basis, document_kind, language, venue, first_author, countries,"
         " citations, is_oa, oa_url, landing_url, keywords, topic, openalex_id, counts_by_year,"
         " citations_updated_at, references_count, authors)"
         " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
-        " ON CONFLICT(source, id) DO UPDATE SET doi = excluded.doi, title = excluded.title,"
-        " abstract = excluded.abstract, year = excluded.year,"
+        " ON CONFLICT(source, id) DO UPDATE SET"
+        " doi = COALESCE(NULLIF(excluded.doi, ''), papers.doi),"
+        " title = COALESCE(NULLIF(excluded.title, ''), papers.title),"
+        " abstract = COALESCE(NULLIF(excluded.abstract, ''), papers.abstract),"
+        " year = COALESCE(excluded.year, papers.year),"
         " native_type = excluded.native_type, category = excluded.category,"
         " category_basis = excluded.category_basis, document_kind = excluded.document_kind,"
-        " language = excluded.language, venue = excluded.venue,"
-        " first_author = excluded.first_author, countries = excluded.countries,"
+        " language = COALESCE(NULLIF(excluded.language, ''), papers.language),"
+        " venue = COALESCE(NULLIF(excluded.venue, ''), papers.venue),"
+        " first_author = COALESCE(NULLIF(excluded.first_author, ''), papers.first_author),"
+        " countries = excluded.countries,"
         # A record whose count was not reported keeps the stored count.
         " citations = CASE WHEN ? THEN excluded.citations ELSE papers.citations END,"
-        " is_oa = excluded.is_oa, oa_url = excluded.oa_url,"
-        " landing_url = excluded.landing_url, keywords = excluded.keywords,"
-        " topic = excluded.topic,"
+        " is_oa = excluded.is_oa, oa_url = COALESCE(NULLIF(excluded.oa_url, ''), papers.oa_url),"
+        " landing_url = COALESCE(NULLIF(excluded.landing_url, ''), papers.landing_url),"
+        " keywords = CASE WHEN excluded.keywords = '[]' THEN papers.keywords"
+        " ELSE excluded.keywords END,"
+        " topic = COALESCE(NULLIF(excluded.topic, ''), papers.topic),"
         " openalex_id = COALESCE(excluded.openalex_id, papers.openalex_id),"
         " counts_by_year = COALESCE(excluded.counts_by_year, papers.counts_by_year),"
         " citations_updated_at = COALESCE(excluded.citations_updated_at,"

@@ -98,6 +98,10 @@ def parse_work(work: dict) -> Paper:
     src = loc.get("source") or {}
     oa = work.get("open_access") or {}
     authors = work.get("authorships") or []
+    # An authorship can carry "author": null; skip it instead of failing the whole work.
+    names = [(a.get("author") or {}).get("display_name") for a in authors
+             if isinstance(a, dict)]
+    names = [n for n in names if isinstance(n, str) and n]
     doi = (work.get("doi") or "").removeprefix("https://doi.org/").lower()
     category, basis = classify_work(work)
     return Paper(
@@ -112,9 +116,8 @@ def parse_work(work: dict) -> Paper:
         category_basis=basis,
         language=work.get("language") or "",
         venue=src.get("display_name") or "",
-        first_author=(authors[0]["author"]["display_name"] if authors else ""),
-        authors=[a["author"]["display_name"] for a in authors
-                 if (a.get("author") or {}).get("display_name")],
+        first_author=(names[0] if names else ""),
+        authors=names,
         countries=sorted({c for a in authors for c in (a.get("countries") or [])}),
         citations=work.get("cited_by_count") or 0,
         is_oa=bool(oa.get("is_oa")),
