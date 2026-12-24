@@ -43,7 +43,8 @@ def test_thinner_record_keeps_stored_fields(tmp_path):
     _store_paper(conn, rich)
     thin = rich.model_copy(update=dict(
         doi="", title="", abstract="", oa_url="", landing_url="", venue="", language="",
-        first_author="", topic="", keywords=[], authors=[], year=None))
+        first_author="", topic="", keywords=[], authors=[], year=None, countries=[],
+        native_type="", category="other", category_basis="no type in the record"))
     _store_paper(conn, thin)
     row = conn.execute("SELECT * FROM papers").fetchone()
     assert row["doi"] == "10.1/abc"
@@ -57,6 +58,15 @@ def test_thinner_record_keeps_stored_fields(tmp_path):
     assert row["topic"] == "Detectors"
     assert row["keywords"] == '["HPGe"]'
     assert row["year"] == 2020
+    assert row["countries"] == '["CA"]'
+    assert row["authors"] == '["A. Author"]'
+    assert (row["native_type"], row["category"]) == ("article", rich.category)
+    assert row["category_basis"] == rich.category_basis
+    # The full-text index is rebuilt from the kept row, so the paper is still found.
+    hits = conn.execute("SELECT id FROM paper_search WHERE paper_search MATCH 'gamma'"
+                        " INTERSECT SELECT id FROM paper_search"
+                        " WHERE paper_search MATCH 'hpge'").fetchall()
+    assert [h[0] for h in hits] == ["W1"]
     conn.close()
 
 
@@ -71,3 +81,23 @@ def test_newer_nonempty_values_still_replace(tmp_path):
     assert (row["title"], row["oa_url"], row["keywords"]) == (
         "Corrected title", "https://y.org/b.pdf", '["NaI"]')
     conn.close()
+
+
+def test_not_open_access_clears_the_link(tmp_path):
+    init_db(tmp_path / "t.sqlite")
+    conn = connect(tmp_path / "t.sqlite")
+    rich = parse_work(WORK)
+    _store_paper(conn, rich)
+    _store_paper(conn, rich.model_copy(update=dict(is_oa=False, oa_url="")))
+    row = conn.execute("SELECT is_oa, oa_url FROM papers").fetchone()
+    assert (row["is_oa"], row["oa_url"]) == (0, "")
+    conn.close()
+
+
+def test_malformed_authorship_does_not_drop_the_work():
+    p = parse_work({**WORK, "authorships": [None, "x",
+                                            {"author": {"display_name": "B"},
+                                             "countries": "CA"},
+                                            {"author": {"display_name": "C"},
+                                             "countries": ["DE", None]}]})
+    assert p.authors == ["B", "C"] and p.countries == ["DE"]

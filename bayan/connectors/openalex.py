@@ -118,7 +118,9 @@ def parse_work(work: dict) -> Paper:
         venue=src.get("display_name") or "",
         first_author=(names[0] if names else ""),
         authors=names,
-        countries=sorted({c for a in authors for c in (a.get("countries") or [])}),
+        countries=sorted({c for a in authors if isinstance(a, dict)
+                          for c in (a.get("countries") or [])
+                          if isinstance(a.get("countries"), list) and isinstance(c, str)}),
         citations=work.get("cited_by_count") or 0,
         is_oa=bool(oa.get("is_oa")),
         oa_url=oa.get("oa_url") or "",
