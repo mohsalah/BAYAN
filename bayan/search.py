@@ -349,23 +349,42 @@ def _store_paper(conn: sqlite3.Connection, p: Paper) -> None:
             (openalex_id,)).fetchone()[0]
     # An upsert, not a replace: a later record without OpenAlex data (no W-id, no yearly counts,
     # no reference list) keeps what an earlier one stored.
+    # The papers table is shared by all users, so an empty text field (doi, title, abstract,
+    # oa_url, ...) or an empty keyword list never blanks a value stored earlier.
     conn.execute(
         "INSERT INTO papers(source, id, doi, title, abstract, year, native_type,"
         " category, category_basis, document_kind, language, venue, first_author, countries,"
         " citations, is_oa, oa_url, landing_url, keywords, topic, openalex_id, counts_by_year,"
         " citations_updated_at, references_count, authors)"
         " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
-        " ON CONFLICT(source, id) DO UPDATE SET doi = excluded.doi, title = excluded.title,"
-        " abstract = excluded.abstract, year = excluded.year,"
-        " native_type = excluded.native_type, category = excluded.category,"
-        " category_basis = excluded.category_basis, document_kind = excluded.document_kind,"
-        " language = excluded.language, venue = excluded.venue,"
-        " first_author = excluded.first_author, countries = excluded.countries,"
+        " ON CONFLICT(source, id) DO UPDATE SET"
+        " doi = COALESCE(NULLIF(excluded.doi, ''), papers.doi),"
+        " title = COALESCE(NULLIF(excluded.title, ''), papers.title),"
+        " abstract = COALESCE(NULLIF(excluded.abstract, ''), papers.abstract),"
+        " year = COALESCE(excluded.year, papers.year),"
+        # A record with no type keeps the stored type and its classification.
+        " native_type = CASE WHEN excluded.native_type = '' THEN papers.native_type"
+        " ELSE excluded.native_type END,"
+        " category = CASE WHEN excluded.native_type = '' THEN papers.category"
+        " ELSE excluded.category END,"
+        " category_basis = CASE WHEN excluded.native_type = '' THEN papers.category_basis"
+        " ELSE excluded.category_basis END,"
+        " document_kind = CASE WHEN excluded.native_type = '' THEN papers.document_kind"
+        " ELSE excluded.document_kind END,"
+        " language = COALESCE(NULLIF(excluded.language, ''), papers.language),"
+        " venue = COALESCE(NULLIF(excluded.venue, ''), papers.venue),"
+        " first_author = COALESCE(NULLIF(excluded.first_author, ''), papers.first_author),"
+        " countries = CASE WHEN excluded.countries = '[]' THEN papers.countries"
+        " ELSE excluded.countries END,"
         # A record whose count was not reported keeps the stored count.
         " citations = CASE WHEN ? THEN excluded.citations ELSE papers.citations END,"
-        " is_oa = excluded.is_oa, oa_url = excluded.oa_url,"
-        " landing_url = excluded.landing_url, keywords = excluded.keywords,"
-        " topic = excluded.topic,"
+        # is_oa and oa_url move together: a record saying "not open access" clears the link.
+        " is_oa = excluded.is_oa, oa_url = CASE WHEN excluded.is_oa = 0 THEN excluded.oa_url"
+        " ELSE COALESCE(NULLIF(excluded.oa_url, ''), papers.oa_url) END,"
+        " landing_url = COALESCE(NULLIF(excluded.landing_url, ''), papers.landing_url),"
+        " keywords = CASE WHEN excluded.keywords = '[]' THEN papers.keywords"
+        " ELSE excluded.keywords END,"
+        " topic = COALESCE(NULLIF(excluded.topic, ''), papers.topic),"
         " openalex_id = COALESCE(excluded.openalex_id, papers.openalex_id),"
         " counts_by_year = COALESCE(excluded.counts_by_year, papers.counts_by_year),"
         " citations_updated_at = COALESCE(excluded.citations_updated_at,"
@@ -393,12 +412,16 @@ def _store_paper(conn: sqlite3.Connection, p: Paper) -> None:
                          " references_count = COALESCE(references_count, ?) WHERE doi = ? AND"
                          " (openalex_id IS NULL OR openalex_id = '')",
                          (openalex_id, known_refs, p.doi))
+    # Index the merged row, not the incoming record, so kept fields stay searchable.
+    row = conn.execute("SELECT title, abstract, keywords, topic FROM papers"
+                       " WHERE source=? AND id=?", (p.source, p.id)).fetchone()
+    keywords = json.loads(row[2] or "[]")
     conn.execute("DELETE FROM paper_search WHERE source=? AND id=?", (p.source, p.id))
     conn.execute(
         "INSERT INTO paper_search(source, id, title, abstract, keywords, topic)"
         " VALUES(?,?,?,?,?,?)",
-        (p.source, p.id, index_text(p.title), index_text(p.abstract),
-         index_text(" ".join(p.keywords)), index_text(p.topic)),
+        (p.source, p.id, index_text(row[0] or ""), index_text(row[1] or ""),
+         index_text(" ".join(keywords)), index_text(row[3] or "")),
     )
 
 
